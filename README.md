@@ -13,7 +13,7 @@
 | 桌面插件 | `tauri-plugin-autostart`、`tauri-plugin-single-instance` | 管理开机启动；保证再次启动时复用已运行实例并恢复显示 |
 | 前端 | TypeScript 5 + Vite 6 | 应用入口、交互编排、构建开发服务器与生产静态资源 |
 | 画面渲染 | 原生 Canvas 2D | 图集逐帧播放、左右翻转、高 DPI Canvas、透明边缘裁切和资源失败降级绘制 |
-| 输入与声音 | Pointer Events、Web Audio | 区分点击与拖拽；播放本地 WAV 互动音效 |
+| 输入与互动 | Pointer Events、Rust 互动策略 | 前端只归一化互动事实；语料、冷却和气泡时机由 Rust 决定 |
 | 资源 | 透明 PNG 图集、WAV、ICO/PNG/ICNS 图标 | 八类动作、两段音效与 Windows 应用图标 |
 | 测试与质量 | Vitest 4 + V8 Coverage、Cargo Test、TypeScript | 前端纯逻辑单测、Rust 单测、类型检查、配置与资源完整性检查 |
 | Windows 发布 | NSIS（Tauri Bundle）+ WebView2 bootstrapper | 生成当前用户范围的 x64 安装包；缺少 WebView2 时下载微软安装引导程序 |
@@ -45,8 +45,8 @@
 
 ### 运行时分工
 
-- **Rust 主进程**：`src-tauri/src/lib.rs` 维护单一运行时状态。约每 33 ms 更新可见宠物的行为和位置；隐藏时降低检查频率。它通过 Tauri event 向两个前端窗口广播 `pet://motion-plan`、`pet://runtime-snapshot`、`pet://settings`、`pet://visibility` 与 Rust 下发的 `pet://tutorial-bubble-directive`。
-- **行为状态机**：`src-tauri/src/behavior.rs` 在 15–45 秒间随机切换动作，在 3–8 分钟间随机显示一句台词。点击会触发摔跟头和固定气泡；拖动期间暂停随机状态切换。
+- **Rust 主进程**：`src-tauri/src/lib.rs` 维护单一运行时状态。约每 33 ms 更新可见宠物的行为和位置；隐藏时降低环境检查频率，但仍由 Rust 维护低频互动调度。它向两个前端窗口广播 `pet://motion-plan`、`pet://runtime-snapshot`、`pet://bubble-directive` 与教程气泡指令。
+- **行为与互动策略**：`src-tauri/src/behavior.rs` 独占行为、位置和落脚点；`src-tauri/src/speech.rs` 根据行为与 Windows 环境状态处理单击、连续点击、悬停、抚摸和拖拽事实，并统一执行权重、去重、分类冷却、12 秒全局冷却和 8–15 分钟 ambient 调度。
 - **窗口与屏幕适配**：宠物固定在当前显示器工作区底部，位置以“横向归一化坐标 + 显示器标识”保存。拖拽结束后会识别目标显示器、按该显示器 DPI 换算窗口尺寸并落底；显示器变更后自动回退到可用屏幕。
 - **全屏避让**：Windows 上通过 `user32` 检查前台窗口是否覆盖其显示器；全屏时临时隐藏宠物与气泡，退出全屏后恢复。非 Windows 目标该检测为安全降级，不参与判断。
 - **前端渲染**：`src/runtime.ts` 按窗口类型初始化宠物或气泡界面。`SpriteRenderer` 读取 JSON 图集清单，以 Canvas 绘制当前帧并根据朝向镜像；图片加载失败时绘制内置简化形象，避免白屏。

@@ -1,0 +1,188 @@
+{
+  "authoritativeSnapshots": [
+    {
+      "name": "migrated-v1-settings",
+      "snapshot": {
+        "protocolVersion": 2,
+        "sequence": 7,
+        "settings": {
+          "schemaVersion": 3,
+          "scale": "medium",
+          "soundEnabled": false,
+          "autostartEnabled": false,
+          "hitTestMode": "smart",
+          "positionMode": "followFooting",
+          "safePosition": {
+            "monitorId": null,
+            "normalizedX": 0.86,
+            "normalizedY": 1,
+            "footingPreference": "desktopWorkArea",
+            "lastKnownGoodAtMs": 0
+          },
+          "rhythmPreset": "default",
+          "speechFrequency": "default",
+          "displayMode": "aboveNormalWindows",
+          "hideRules": [],
+          "tutorialStep": 0
+        },
+        "recoveryStatus": {
+          "kind": "migrated",
+          "message": "已迁移旧版设置"
+        },
+        "diagnosticStatus": {
+          "loggingAvailable": true,
+          "degraded": false,
+          "message": null
+        }
+      }
+    },
+    {
+      "name": "recovered-display-loss",
+      "snapshot": {
+        "protocolVersion": 2,
+        "sequence": 8,
+        "settings": {
+          "schemaVersion": 3,
+          "scale": "large",
+          "soundEnabled": false,
+          "autostartEnabled": true,
+          "hitTestMode": "clickThrough",
+          "positionMode": "fixed",
+          "safePosition": {
+            "monitorId": "primary",
+            "normalizedX": 0.5,
+            "normalizedY": 0.5,
+            "footingPreference": "desktopWorkArea",
+            "lastKnownGoodAtMs": 1200
+          },
+          "rhythmPreset": "calm",
+          "speechFrequency": "reduced",
+          "displayMode": "desktopOnly",
+          "hideRules": [{ "appId": "meeting.exe" }],
+          "tutorialStep": 3
+        },
+        "recoveryStatus": {
+          "kind": "recoveredInvalid",
+          "message": "显示器不可用，已恢复安全位置"
+        },
+        "diagnosticStatus": {
+          "loggingAvailable": false,
+          "degraded": true,
+          "message": "本地日志暂不可用"
+        }
+      }
+    }
+  ],
+  "invalidSnapshots": [
+    {
+      "name": "unknown-version",
+      "snapshot": {
+        "protocolVersion": 99,
+        "sequence": 9,
+        "settings": {},
+        "recoveryStatus": { "kind": "clean", "message": null },
+        "diagnosticStatus": { "loggingAvailable": true, "degraded": false, "message": null }
+      }
+    },
+    {
+      "name": "unknown-setting-enum",
+      "snapshot": {
+        "protocolVersion": 2,
+        "sequence": 9,
+        "settings": {
+          "schemaVersion": 3,
+          "scale": "huge",
+          "soundEnabled": false,
+          "autostartEnabled": false,
+          "hitTestMode": "smart",
+          "positionMode": "followFooting",
+          "safePosition": { "monitorId": null, "normalizedX": 0.86, "normalizedY": 1, "footingPreference": "desktopWorkArea", "lastKnownGoodAtMs": 0 },
+          "rhythmPreset": "default",
+          "speechFrequency": "default",
+          "displayMode": "aboveNormalWindows",
+          "hideRules": [],
+          "tutorialStep": 0
+        },
+        "recoveryStatus": { "kind": "clean", "message": null },
+        "diagnosticStatus": { "loggingAvailable": true, "degraded": false, "message": null }
+      }
+    },
+    {
+      "name": "absolute-path-message",
+      "snapshot": {
+        "protocolVersion": 2,
+        "sequence": 9,
+        "settings": {
+          "schemaVersion": 3,
+          "scale": "medium",
+          "soundEnabled": false,
+          "autostartEnabled": false,
+          "hitTestMode": "smart",
+          "positionMode": "followFooting",
+          "safePosition": { "monitorId": null, "normalizedX": 0.86, "normalizedY": 1, "footingPreference": "desktopWorkArea", "lastKnownGoodAtMs": 0 },
+          "rhythmPreset": "default",
+          "speechFrequency": "default",
+          "displayMode": "aboveNormalWindows",
+          "hideRules": [],
+          "tutorialStep": 0
+        },
+        "recoveryStatus": { "kind": "clean", "message": null },
+        "diagnosticStatus": { "loggingAvailable": false, "degraded": true, "message": "C:\\Users\\name\\yunwei.log" }
+      }
+    }
+  ],
+  "failures": [
+    {
+      "name": "write-failed",
+      "error": {
+        "protocolVersion": 2,
+        "requestId": "settings-12",
+        "code": "writeFailed",
+        "recoverable": true,
+        "fallbackApplied": true
+      }
+    },
+    {
+      "name": "autostart-failed",
+      "error": {
+        "protocolVersion": 2,
+        "requestId": "settings-13",
+        "code": "autostartFailed",
+        "recoverable": true,
+        "fallbackApplied": true
+      }
+    }
+  ],
+  "patchCases": [
+    {
+      "name": "settings-and-tray-size-match",
+      "intent": { "kind": "setScale", "value": "large" },
+      "patch": { "scale": "large" }
+    }
+  ],
+  "persistenceCases": [
+    {
+      "name": "old-v1-settings",
+      "stored": { "schemaVersion": 1, "scale": "large", "monitorId": "legacy", "normalizedX": 0.42 }
+    },
+    {
+      "name": "missing-and-unknown-fields",
+      "stored": { "schemaVersion": 3, "soundEnabled": true, "futureField": "ignored" }
+    },
+    {
+      "name": "corrupt-json",
+      "raw": "{not-json"
+    }
+  ],
+  "failureScenarios": [
+    "invalid-patch",
+    "write-failure",
+    "display-disconnected",
+    "second-instance",
+    "autostart-failure",
+    "log-unwritable",
+    "resource-unavailable",
+    "recovered-complete-snapshot",
+    "tray-settings-patch-equivalence"
+  ]
+}

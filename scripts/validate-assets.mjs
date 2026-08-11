@@ -10,14 +10,21 @@ const iconRoot = resolve(root, "src-tauri/icons");
 const failures = [];
 const pngDimensions = new Map();
 const expectedFrameCounts = {
-  idle: 4,
+  // Companion idle and drag are intentionally still. Their source sheets may
+  // contain extra artwork, but presenting those frames as a 12fps loop makes
+  // the pet look like it is compulsively gesturing.
+  idle: 1,
   walking: 8,
   running: 6,
   sitting: 4,
   sleeping: 6,
   stretching: 6,
   tumbling: 8,
-  dragged: 2,
+  dragged: 1,
+};
+const expectedFps = {
+  idle: 1,
+  dragged: 1,
 };
 
 const fail = (message) => failures.push(message);
@@ -101,7 +108,8 @@ if (manifest) {
     } else if (!frames.every((frame) => Number.isInteger(frame) && frame >= 0)) {
       fail(`动作 ${state} 的帧索引必须是非负整数`);
     }
-    if (animations[state]?.fps !== 12) fail(`动作 ${state} 必须以 12fps 播放`);
+    const fps = expectedFps[state] ?? 12;
+    if (animations[state]?.fps !== fps) fail(`动作 ${state} 必须以 ${fps}fps 播放`);
     if (typeof animations[state]?.loop !== "boolean") fail(`动作 ${state} 必须明确 loop 布尔值`);
   }
 }

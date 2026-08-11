@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PET_STATES } from "./pet-model";
 import { parseSpriteManifest } from "./sprite-manifest";
+import shippedManifest from "../public/assets/sprites/manifest.json";
 
 function validManifest(): Record<string, unknown> {
   return {
@@ -18,6 +19,12 @@ function validManifest(): Record<string, unknown> {
 }
 
 describe("sprite manifest", () => {
+  it("ships a still idle frame instead of a perpetual gesture loop", () => {
+    expect(shippedManifest.animations.idle.frames).toEqual([0]);
+    expect(shippedManifest.animations.idle.fps).toBe(1);
+    expect(shippedManifest.presentation.idleLoop.frames).toEqual([0]);
+  });
+
   it("accepts all canonical states and resolves relative asset URLs", () => {
     const manifest = parseSpriteManifest(validManifest(), "https://pet.local/assets/sprites/");
     expect(manifest?.imageUrl).toBe("https://pet.local/assets/sprites/fallback.png");

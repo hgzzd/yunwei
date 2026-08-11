@@ -38,11 +38,22 @@ export interface RuntimeSnapshot {
   displayMode: DisplayMode; manuallyHidden: boolean; visibilityReason: VisibilityReason | null;
 }
 export type InputObservation =
-  | { kind: "singleClick" }
-  | { kind: "dragStarted"; pointerXPhysical: number; pointerYPhysical: number }
-  | { kind: "dragMoved"; pointerXPhysical: number; pointerYPhysical: number }
-  | { kind: "dragEnded"; pointerXPhysical: number; pointerYPhysical: number };
+  | { kind: "singleClick"; occurredAtMs: number }
+  | { kind: "repeatedClick"; occurredAtMs: number; count: number; durationMs: number }
+  | { kind: "hover"; occurredAtMs: number; durationMs: number }
+  | { kind: "petting"; occurredAtMs: number; durationMs: number; pathLength: number }
+  | { kind: "dragStarted"; occurredAtMs: number; pointerXPhysical: number; pointerYPhysical: number }
+  | { kind: "dragMoved"; occurredAtMs: number; pointerXPhysical: number; pointerYPhysical: number }
+  | { kind: "dragEnded"; occurredAtMs: number; pointerXPhysical: number; pointerYPhysical: number; cancelled: boolean };
 export interface AnimationObservation { protocolVersion: 2; planId: number; phase: PresentationPhase; }
+export interface RendererReadyObservation {
+  protocolVersion: 2;
+  rendererEpoch: number;
+  sequence: number;
+  width: number;
+  height: number;
+  opaquePixelCount: number;
+}
 
 export interface AnimationSpec {
   frames: readonly number[];
@@ -83,6 +94,27 @@ export interface TutorialBubbleDirective {
   id: number;
   visible: boolean;
   text: string | null;
+}
+
+export const BUBBLE_CATEGORIES = ["greeting", "click", "petting", "drag", "ambient"] as const;
+export type BubbleCategory = (typeof BUBBLE_CATEGORIES)[number];
+export type BubbleReplacePolicy = "replaceCurrent" | "onlyIfVacant";
+export interface BubbleDirective {
+  protocolVersion: 2;
+  sequence: number;
+  id: number;
+  category: BubbleCategory;
+  text: string;
+  anchor: "abovePet";
+  issuedAtMs: number;
+  durationMs: number;
+  replacePolicy: BubbleReplacePolicy;
+}
+export interface BubbleExpiredObservation {
+  protocolVersion: 2;
+  sequence: number;
+  id: number;
+  kind: "expired";
 }
 
 const STATE_ALIASES: Readonly<Record<string, PetState>> = {
@@ -137,6 +169,29 @@ export function parseTutorialBubbleDirective(value: unknown): TutorialBubbleDire
   return { protocolVersion: PROTOCOL_VERSION, sequence: v.sequence, id: v.id, visible: v.visible, text };
 }
 
+export function parseBubbleDirective(value: unknown): BubbleDirective | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (!hasOnlyKeys(v, ["protocolVersion", "sequence", "id", "category", "text", "anchor", "issuedAtMs", "durationMs", "replacePolicy"])) return null;
+  if (v.protocolVersion !== PROTOCOL_VERSION || !positiveInteger(v.sequence) || !positiveInteger(v.id)
+    || !(BUBBLE_CATEGORIES as readonly unknown[]).includes(v.category)
+    || typeof v.text !== "string" || Array.from(v.text.trim()).length < 1 || Array.from(v.text.trim()).length > 120
+    || v.anchor !== "abovePet" || !nonNegativeSafeInteger(v.issuedAtMs)
+    || !positiveSafeInteger(v.durationMs) || v.durationMs < 1_000 || v.durationMs > 10_000
+    || (v.replacePolicy !== "replaceCurrent" && v.replacePolicy !== "onlyIfVacant")) return null;
+  return { protocolVersion: PROTOCOL_VERSION, sequence: v.sequence, id: v.id, category: v.category as BubbleCategory,
+    text: v.text.trim(), anchor: "abovePet", issuedAtMs: v.issuedAtMs, durationMs: v.durationMs, replacePolicy: v.replacePolicy };
+}
+
+export function parseBubbleExpiredObservation(value: unknown): BubbleExpiredObservation | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  return hasOnlyKeys(v, ["protocolVersion", "sequence", "id", "kind"])
+    && v.protocolVersion === PROTOCOL_VERSION && positiveInteger(v.sequence) && positiveInteger(v.id) && v.kind === "expired"
+    ? { protocolVersion: PROTOCOL_VERSION, sequence: v.sequence, id: v.id, kind: "expired" }
+    : null;
+}
+
 export function parseMotionPlan(value: unknown): MotionPlan | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
@@ -177,9 +232,46 @@ export function isRuntimeVisible(snapshot: RuntimeSnapshot | null): boolean {
 export function parseInputObservation(value: unknown): InputObservation | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
-  if (v.kind === "singleClick") return { kind: "singleClick" };
-  return ["dragStarted", "dragMoved", "dragEnded"].includes(String(v.kind)) && Number.isFinite(v.pointerXPhysical) && Number.isFinite(v.pointerYPhysical)
-    ? { kind: v.kind as InputObservation["kind"], pointerXPhysical: v.pointerXPhysical as number, pointerYPhysical: v.pointerYPhysical as number } : null;
+  if (v.kind === "singleClick") {
+    return hasOnlyKeys(v, ["kind", "occurredAtMs"]) && nonNegativeSafeInteger(v.occurredAtMs)
+      ? { kind: "singleClick", occurredAtMs: v.occurredAtMs }
+      : null;
+  }
+  if (v.kind === "repeatedClick") {
+    return hasOnlyKeys(v, ["kind", "occurredAtMs", "count", "durationMs"])
+      && nonNegativeSafeInteger(v.occurredAtMs)
+      && Number.isSafeInteger(v.count) && (v.count as number) >= 2 && (v.count as number) <= 8
+      && positiveSafeInteger(v.durationMs)
+      ? { kind: "repeatedClick", occurredAtMs: v.occurredAtMs, count: v.count as number, durationMs: v.durationMs }
+      : null;
+  }
+  if (v.kind === "hover") {
+    return hasOnlyKeys(v, ["kind", "occurredAtMs", "durationMs"])
+      && nonNegativeSafeInteger(v.occurredAtMs) && positiveSafeInteger(v.durationMs)
+      ? { kind: "hover", occurredAtMs: v.occurredAtMs, durationMs: v.durationMs }
+      : null;
+  }
+  if (v.kind === "petting") {
+    return hasOnlyKeys(v, ["kind", "occurredAtMs", "durationMs", "pathLength"])
+      && nonNegativeSafeInteger(v.occurredAtMs) && positiveSafeInteger(v.durationMs)
+      && typeof v.pathLength === "number" && Number.isFinite(v.pathLength) && v.pathLength > 0
+      ? { kind: "petting", occurredAtMs: v.occurredAtMs, durationMs: v.durationMs, pathLength: v.pathLength }
+      : null;
+  }
+  if (v.kind === "dragStarted" || v.kind === "dragMoved") {
+    return hasOnlyKeys(v, ["kind", "occurredAtMs", "pointerXPhysical", "pointerYPhysical"])
+      && nonNegativeSafeInteger(v.occurredAtMs) && finiteNumber(v.pointerXPhysical) && finiteNumber(v.pointerYPhysical)
+      ? { kind: v.kind, occurredAtMs: v.occurredAtMs, pointerXPhysical: v.pointerXPhysical, pointerYPhysical: v.pointerYPhysical }
+      : null;
+  }
+  if (v.kind === "dragEnded") {
+    return hasOnlyKeys(v, ["kind", "occurredAtMs", "pointerXPhysical", "pointerYPhysical", "cancelled"])
+      && nonNegativeSafeInteger(v.occurredAtMs) && finiteNumber(v.pointerXPhysical) && finiteNumber(v.pointerYPhysical)
+      && typeof v.cancelled === "boolean"
+      ? { kind: v.kind, occurredAtMs: v.occurredAtMs, pointerXPhysical: v.pointerXPhysical, pointerYPhysical: v.pointerYPhysical, cancelled: v.cancelled }
+      : null;
+  }
+  return null;
 }
 
 export function parseAnimationObservation(value: unknown): AnimationObservation | null {
@@ -187,6 +279,27 @@ export function parseAnimationObservation(value: unknown): AnimationObservation 
   const v = value as Record<string, unknown>;
   return v.protocolVersion === PROTOCOL_VERSION && positiveInteger(v.planId) && (PRESENTATION_PHASES as readonly string[]).includes(String(v.phase))
     ? { protocolVersion: PROTOCOL_VERSION, planId: v.planId as number, phase: v.phase as PresentationPhase } : null;
+}
+
+export function parseRendererReadyObservation(value: unknown): RendererReadyObservation | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (!hasOnlyKeys(v, ["protocolVersion", "rendererEpoch", "sequence", "width", "height", "opaquePixelCount"])
+    || v.protocolVersion !== PROTOCOL_VERSION
+    || !positiveInteger(v.rendererEpoch)
+    || !positiveInteger(v.sequence)
+    || !positiveInteger(v.width) || (v.width as number) < 32 || (v.width as number) > 2048
+    || !positiveInteger(v.height) || (v.height as number) < 32 || (v.height as number) > 2048
+    || !positiveInteger(v.opaquePixelCount)
+    || (v.opaquePixelCount as number) > (v.width as number) * (v.height as number)) return null;
+  return {
+    protocolVersion: PROTOCOL_VERSION,
+    rendererEpoch: v.rendererEpoch,
+    sequence: v.sequence,
+    width: v.width,
+    height: v.height,
+    opaquePixelCount: v.opaquePixelCount,
+  };
 }
 
 function isPoint(value: unknown): value is WorldPoint {
@@ -222,7 +335,10 @@ function parseArc(value: unknown, monitorId: string, durationMs: number): Motion
     && (v.startOffsetMs as number) < (v.endOffsetMs as number) && (v.endOffsetMs as number) <= durationMs
     ? { apex: v.apex, startOffsetMs: v.startOffsetMs as number, endOffsetMs: v.endOffsetMs as number } : null;
 }
-function positiveInteger(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value > 0; }
+function positiveInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0; }
+function nonNegativeSafeInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
+function positiveSafeInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0; }
+function finiteNumber(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value); }
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }

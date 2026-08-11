@@ -84,4 +84,4 @@ Windows API 必须藏在窄 trait 后，例如 `EnvironmentPort`、`WindowPort`�
 
 ## 现有代码与目标差距
 
-当前 `BehaviorEngine` 已含随机状态、拖拽和点击，`lib.rs` 已持有位置与全屏逻辑；但尚未形成分离的高层计划/表现状态机、版本化运动协议、完整跳跃阶段、可替换 Windows 环境端口、前台窗口落脚策略、互动语料策略、设置页和结构化日志。M1–M4 依次收敛这些差距。
+当前 Rust `BehaviorPlanner` 已独占行为、位置、落脚点和版本化运动计划，环境策略负责显示器、DPI、前台窗口与可见性；`SpeechEngine` 再从这两类权威状态派生活动上下文，统一决定互动应答、语料、冷却、去重和低频 ambient 气泡。TypeScript 只采样输入事实、播放运动计划并呈现 Rust 指令。设置页、结构化日志和发布验收仍属于 M4。

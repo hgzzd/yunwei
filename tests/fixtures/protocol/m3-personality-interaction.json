@@ -1,0 +1,66 @@
+{
+  "protocolVersion": 2,
+  "inputCases": [
+    { "name": "single-click", "observation": { "kind": "singleClick", "occurredAtMs": 1000 } },
+    { "name": "repeated-click", "observation": { "kind": "repeatedClick", "occurredAtMs": 1300, "count": 3, "durationMs": 240 } },
+    { "name": "hover", "observation": { "kind": "hover", "occurredAtMs": 2500, "durationMs": 1200 } },
+    { "name": "petting", "observation": { "kind": "petting", "occurredAtMs": 3400, "durationMs": 700, "pathLength": 123.5 } },
+    { "name": "drag-start", "observation": { "kind": "dragStarted", "occurredAtMs": 4000, "pointerXPhysical": 500, "pointerYPhysical": 300 } },
+    { "name": "drag-end", "observation": { "kind": "dragEnded", "occurredAtMs": 4800, "pointerXPhysical": 620, "pointerYPhysical": 360, "cancelled": false } }
+  ],
+  "suppressedCases": [
+    { "name": "manually-hidden", "manuallyHidden": true, "visibilityReason": null },
+    { "name": "fullscreen", "manuallyHidden": false, "visibilityReason": "fullscreen" },
+    { "name": "specified-app", "manuallyHidden": false, "visibilityReason": "specifiedApp" },
+    { "name": "desktop-only", "manuallyHidden": false, "visibilityReason": "desktopOnlyForeground" }
+  ],
+  "policyCases": [
+    { "name": "single-click-feedback", "activity": "idle", "stimulus": "singleClick", "nowMs": 1000, "expected": "show" },
+    { "name": "repeated-click-feedback", "activity": "idle", "stimulus": "repeatedClick", "nowMs": 13000, "expected": "show" },
+    { "name": "hover-feedback", "activity": "idle", "stimulus": "hover", "nowMs": 25000, "expected": "show" },
+    { "name": "petting-feedback", "activity": "idle", "stimulus": "petting", "nowMs": 37000, "expected": "show" },
+    { "name": "drag-feedback", "activity": "dragged", "stimulus": "dragStarted", "nowMs": 49000, "expected": "show" },
+    { "name": "hidden-interaction", "activity": "hidden", "stimulus": "singleClick", "nowMs": 61000, "expected": "none" },
+    { "name": "global-cooldown-rejected", "activity": "idle", "stimulus": "repeatedClick", "nowMs": 5000, "expected": "none" },
+    { "name": "dedup-rejected", "activity": "idle", "stimulus": "singleClick", "nowMs": 300000, "expected": "noneWhenAllLinesRecent" },
+    { "name": "ambient", "activity": "idle", "stimulus": "ambientTick", "nowMs": 480000, "expected": "showIfDueAndVacant" }
+  ],
+  "bubbleCases": [
+    {
+      "name": "ambient",
+      "directive": {
+        "protocolVersion": 2,
+        "sequence": 10,
+        "id": 10,
+        "category": "ambient",
+        "text": "你忙你的，我负责把空气坐热。",
+        "anchor": "abovePet",
+        "issuedAtMs": 480000,
+        "durationMs": 3200,
+        "replacePolicy": "onlyIfVacant"
+      }
+    },
+    {
+      "name": "replace-current",
+      "directive": {
+        "protocolVersion": 2,
+        "sequence": 11,
+        "id": 11,
+        "category": "click",
+        "text": "轻点，我又不是刷新按钮。",
+        "anchor": "abovePet",
+        "issuedAtMs": 500000,
+        "durationMs": 2800,
+        "replacePolicy": "replaceCurrent"
+      }
+    }
+  ],
+  "staleAndInvalid": [
+    { "name": "unknown-version", "directive": { "protocolVersion": 3, "sequence": 12, "id": 12, "category": "click", "text": "旧协议", "anchor": "abovePet", "issuedAtMs": 510000, "durationMs": 2800, "replacePolicy": "replaceCurrent" } },
+    { "name": "old-sequence", "directive": { "protocolVersion": 2, "sequence": 9, "id": 9, "category": "click", "text": "旧序号", "anchor": "abovePet", "issuedAtMs": 490000, "durationMs": 2800, "replacePolicy": "replaceCurrent" } }
+  ],
+  "expiryCases": [
+    { "name": "current-expiry", "observation": { "protocolVersion": 2, "sequence": 11, "id": 11, "kind": "expired" }, "expected": "hideCurrent" },
+    { "name": "old-expiry-does-not-hide-replacement", "observation": { "protocolVersion": 2, "sequence": 10, "id": 10, "kind": "expired" }, "expected": "keepSequence11" }
+  ]
+}

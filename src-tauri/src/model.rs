@@ -1,8 +1,37 @@
 use crate::environment::{DisplayMode, VisibilityReason};
 use serde::{Deserialize, Serialize};
 
-pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
 pub const PROTOCOL_VERSION: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RendererReadyObservation {
+    pub protocol_version: u8,
+    pub renderer_epoch: u64,
+    pub sequence: u64,
+    pub width: u32,
+    pub height: u32,
+    pub opaque_pixel_count: u32,
+}
+
+impl RendererReadyObservation {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.protocol_version != PROTOCOL_VERSION
+            || self.renderer_epoch == 0
+            || self.sequence == 0
+            || self.width < 32
+            || self.height < 32
+            || self.width > 2_048
+            || self.height > 2_048
+            || self.opaque_pixel_count == 0
+            || self.opaque_pixel_count > self.width.saturating_mul(self.height)
+        {
+            return Err("invalid renderer-ready observation");
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,21 +255,79 @@ impl RuntimeSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind",
+    deny_unknown_fields
+)]
 pub enum InputObservation {
-    SingleClick,
+    SingleClick {
+        occurred_at_ms: u64,
+    },
+    RepeatedClick {
+        occurred_at_ms: u64,
+        count: u8,
+        duration_ms: u64,
+    },
+    Hover {
+        occurred_at_ms: u64,
+        duration_ms: u64,
+    },
+    Petting {
+        occurred_at_ms: u64,
+        duration_ms: u64,
+        path_length: f64,
+    },
     DragStarted {
+        occurred_at_ms: u64,
         pointer_x_physical: f64,
         pointer_y_physical: f64,
     },
     DragMoved {
+        occurred_at_ms: u64,
         pointer_x_physical: f64,
         pointer_y_physical: f64,
     },
     DragEnded {
+        occurred_at_ms: u64,
         pointer_x_physical: f64,
         pointer_y_physical: f64,
+        cancelled: bool,
     },
+}
+
+impl InputObservation {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        match self {
+            Self::SingleClick { .. } => Ok(()),
+            Self::RepeatedClick {
+                count, duration_ms, ..
+            } if (2..=8).contains(count) && *duration_ms > 0 => Ok(()),
+            Self::Hover { duration_ms, .. } if *duration_ms > 0 => Ok(()),
+            Self::Petting {
+                duration_ms,
+                path_length,
+                ..
+            } if *duration_ms > 0 && path_length.is_finite() && *path_length > 0.0 => Ok(()),
+            Self::DragStarted {
+                pointer_x_physical,
+                pointer_y_physical,
+                ..
+            }
+            | Self::DragMoved {
+                pointer_x_physical,
+                pointer_y_physical,
+                ..
+            }
+            | Self::DragEnded {
+                pointer_x_physical,
+                pointer_y_physical,
+                ..
+            } if pointer_x_physical.is_finite() && pointer_y_physical.is_finite() => Ok(()),
+            _ => Err("input observation fields are invalid"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -260,6 +347,62 @@ pub enum PetScale {
     Large,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum HitTestMode {
+    #[default]
+    Smart,
+    ClickThrough,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum PositionMode {
+    #[default]
+    Fixed,
+    FollowFooting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RhythmPreset {
+    Calm,
+    #[default]
+    Default,
+    Lively,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeechFrequency {
+    Quiet,
+    Reduced,
+    #[default]
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SafePosition {
+    pub monitor_id: Option<String>,
+    pub normalized_x: f64,
+    pub normalized_y: f64,
+    pub footing_preference: FootingSource,
+    pub last_known_good_at_ms: u64,
+}
+
+impl Default for SafePosition {
+    fn default() -> Self {
+        Self {
+            monitor_id: None,
+            normalized_x: 0.86,
+            normalized_y: 1.0,
+            footing_preference: FootingSource::DesktopWorkArea,
+            last_known_good_at_ms: 0,
+        }
+    }
+}
+
 impl PetScale {
     pub fn logical_pixels(self) -> u32 {
         match self {
@@ -270,15 +413,20 @@ impl PetScale {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PetSettings {
     pub schema_version: u32,
     pub scale: PetScale,
     pub sound_enabled: bool,
     pub autostart_enabled: bool,
-    pub monitor_id: Option<String>,
-    pub normalized_x: f64,
+    pub hit_test_mode: HitTestMode,
+    pub position_mode: PositionMode,
+    pub safe_position: SafePosition,
+    pub rhythm_preset: RhythmPreset,
+    pub speech_frequency: SpeechFrequency,
+    pub display_mode: DisplayMode,
+    pub hide_rules: Vec<crate::environment::HideRule>,
     pub tutorial_step: u8,
 }
 
@@ -289,8 +437,13 @@ impl Default for PetSettings {
             scale: PetScale::Medium,
             sound_enabled: false,
             autostart_enabled: false,
-            monitor_id: None,
-            normalized_x: 0.86,
+            hit_test_mode: HitTestMode::Smart,
+            position_mode: PositionMode::Fixed,
+            safe_position: SafePosition::default(),
+            rhythm_preset: RhythmPreset::Default,
+            speech_frequency: SpeechFrequency::Default,
+            display_mode: DisplayMode::AboveNormalWindows,
+            hide_rules: Vec::new(),
             tutorial_step: 0,
         }
     }
@@ -299,27 +452,140 @@ impl Default for PetSettings {
 impl PetSettings {
     pub fn normalize(&mut self) {
         self.schema_version = SETTINGS_SCHEMA_VERSION;
-        if !self.normalized_x.is_finite() {
-            self.normalized_x = PetSettings::default().normalized_x;
+        if !self.safe_position.normalized_x.is_finite() {
+            self.safe_position.normalized_x = SafePosition::default().normalized_x;
         }
-        self.normalized_x = self.normalized_x.clamp(0.0, 1.0);
+        self.safe_position.normalized_x = self.safe_position.normalized_x.clamp(0.0, 1.0);
+        if !self.safe_position.normalized_y.is_finite() {
+            self.safe_position.normalized_y = SafePosition::default().normalized_y;
+        }
+        self.safe_position.normalized_y = self.safe_position.normalized_y.clamp(0.0, 1.0);
         self.tutorial_step = self.tutorial_step.min(3);
-        if self
-            .monitor_id
-            .as_ref()
-            .is_some_and(|id| id.trim().is_empty())
-        {
-            self.monitor_id = None;
+        self.safe_position.monitor_id = self.safe_position.monitor_id.take().and_then(|id| {
+            let trimmed = id.trim();
+            (!trimmed.is_empty() && trimmed.len() <= 256).then(|| trimmed.to_owned())
+        });
+        let mut seen = std::collections::HashSet::new();
+        for rule in &mut self.hide_rules {
+            rule.app_id = rule.app_id.trim().to_owned();
         }
+        self.hide_rules.retain(|rule| {
+            !rule.app_id.trim().is_empty()
+                && rule.app_id.len() <= 256
+                && seen.insert(rule.app_id.clone())
+                && seen.len() <= 32
+        });
+    }
+
+    pub(crate) fn from_persisted_value(value: serde_json::Value) -> (Self, bool, bool) {
+        let defaults = Self::default();
+        let Some(object) = value.as_object() else {
+            return (defaults, true, false);
+        };
+        let schema_version = object
+            .get("schemaVersion")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or_default();
+        let migrated_legacy = schema_version < SETTINGS_SCHEMA_VERSION;
+        let mut invalid = object
+            .get("schemaVersion")
+            .is_some_and(|_| schema_version != SETTINGS_SCHEMA_VERSION);
+
+        fn parsed<T: for<'de> Deserialize<'de> + Clone>(
+            object: &serde_json::Map<String, serde_json::Value>,
+            key: &str,
+            fallback: T,
+            invalid: &mut bool,
+        ) -> T {
+            match object.get(key) {
+                None => fallback,
+                Some(value) => match serde_json::from_value(value.clone()) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        *invalid = true;
+                        fallback
+                    }
+                },
+            }
+        }
+
+        let safe_position = if schema_version < 2 {
+            SafePosition {
+                monitor_id: parsed(object, "monitorId", None, &mut invalid),
+                normalized_x: parsed(
+                    object,
+                    "normalizedX",
+                    defaults.safe_position.normalized_x,
+                    &mut invalid,
+                ),
+                ..SafePosition::default()
+            }
+        } else {
+            parsed(
+                object,
+                "safePosition",
+                defaults.safe_position.clone(),
+                &mut invalid,
+            )
+        };
+
+        let mut settings = Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            scale: parsed(object, "scale", defaults.scale, &mut invalid),
+            sound_enabled: parsed(object, "soundEnabled", defaults.sound_enabled, &mut invalid),
+            autostart_enabled: parsed(
+                object,
+                "autostartEnabled",
+                defaults.autostart_enabled,
+                &mut invalid,
+            ),
+            hit_test_mode: parsed(object, "hitTestMode", defaults.hit_test_mode, &mut invalid),
+            position_mode: parsed(object, "positionMode", defaults.position_mode, &mut invalid),
+            safe_position,
+            rhythm_preset: parsed(object, "rhythmPreset", defaults.rhythm_preset, &mut invalid),
+            speech_frequency: parsed(
+                object,
+                "speechFrequency",
+                defaults.speech_frequency,
+                &mut invalid,
+            ),
+            display_mode: parsed(object, "displayMode", defaults.display_mode, &mut invalid),
+            hide_rules: parsed(object, "hideRules", defaults.hide_rules, &mut invalid),
+            tutorial_step: parsed(object, "tutorialStep", defaults.tutorial_step, &mut invalid),
+        };
+        if schema_version < SETTINGS_SCHEMA_VERSION {
+            settings.position_mode = PositionMode::Fixed;
+        }
+        let before_normalize = settings.clone();
+        settings.normalize();
+        invalid |= settings != before_normalize;
+        (settings, invalid, migrated_legacy)
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl<'de> Deserialize<'de> for PetSettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_persisted_value(value).0)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
     pub scale: Option<PetScale>,
     pub sound_enabled: Option<bool>,
     pub autostart_enabled: Option<bool>,
+    pub hit_test_mode: Option<HitTestMode>,
+    pub position_mode: Option<PositionMode>,
+    pub rhythm_preset: Option<RhythmPreset>,
+    pub speech_frequency: Option<SpeechFrequency>,
+    pub display_mode: Option<DisplayMode>,
+    pub hide_rules: Option<Vec<crate::environment::HideRule>>,
     pub monitor_id: Option<Option<String>>,
     pub normalized_x: Option<f64>,
 }
@@ -335,11 +601,29 @@ impl SettingsPatch {
         if let Some(value) = self.autostart_enabled {
             settings.autostart_enabled = value;
         }
+        if let Some(value) = self.hit_test_mode {
+            settings.hit_test_mode = value;
+        }
+        if let Some(value) = self.position_mode {
+            settings.position_mode = value;
+        }
+        if let Some(value) = self.rhythm_preset {
+            settings.rhythm_preset = value;
+        }
+        if let Some(value) = self.speech_frequency {
+            settings.speech_frequency = value;
+        }
+        if let Some(value) = self.display_mode {
+            settings.display_mode = value;
+        }
+        if let Some(value) = self.hide_rules {
+            settings.hide_rules = value;
+        }
         if let Some(value) = self.monitor_id {
-            settings.monitor_id = value;
+            settings.safe_position.monitor_id = value;
         }
         if let Some(value) = self.normalized_x {
-            settings.normalized_x = value;
+            settings.safe_position.normalized_x = value;
         }
         settings.normalize();
     }
@@ -358,6 +642,81 @@ impl Facing {
             Self::Left => Self::Right,
             Self::Right => Self::Left,
         };
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BubbleCategory {
+    Greeting,
+    Click,
+    Petting,
+    Drag,
+    Ambient,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BubbleAnchor {
+    AbovePet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BubbleReplacePolicy {
+    ReplaceCurrent,
+    OnlyIfVacant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BubbleDirective {
+    pub protocol_version: u8,
+    pub sequence: u64,
+    pub id: u64,
+    pub category: BubbleCategory,
+    pub text: String,
+    pub anchor: BubbleAnchor,
+    pub issued_at_ms: u64,
+    pub duration_ms: u64,
+    pub replace_policy: BubbleReplacePolicy,
+}
+
+impl BubbleDirective {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let text_length = self.text.trim().chars().count();
+        if self.protocol_version != PROTOCOL_VERSION || self.sequence == 0 || self.id == 0 {
+            return Err("bubble directive version, id, or sequence is invalid");
+        }
+        if !(1..=120).contains(&text_length) || !(1_000..=10_000).contains(&self.duration_ms) {
+            return Err("bubble directive text or duration is invalid");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BubbleExpiredKind {
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BubbleExpiredObservation {
+    pub protocol_version: u8,
+    pub sequence: u64,
+    pub id: u64,
+    pub kind: BubbleExpiredKind,
+}
+
+impl BubbleExpiredObservation {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.protocol_version == PROTOCOL_VERSION && self.sequence > 0 && self.id > 0 {
+            Ok(())
+        } else {
+            Err("bubble expiry version, id, or sequence is invalid")
+        }
     }
 }
 
@@ -395,6 +754,112 @@ pub struct VisibilityPayload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m3_input_observations_are_strict_timestamped_facts() {
+        let repeated: InputObservation = serde_json::from_value(serde_json::json!({
+            "kind": "repeatedClick", "occurredAtMs": 500, "count": 3, "durationMs": 240
+        }))
+        .expect("repeated click parses");
+        assert_eq!(
+            repeated,
+            InputObservation::RepeatedClick {
+                occurred_at_ms: 500,
+                count: 3,
+                duration_ms: 240,
+            }
+        );
+        assert!(
+            serde_json::from_value::<InputObservation>(serde_json::json!({
+                "kind": "singleClick"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<InputObservation>(serde_json::json!({
+                "kind": "dragEnded", "occurredAtMs": 9, "pointerXPhysical": 10.0,
+                "pointerYPhysical": 20.0
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<InputObservation>(serde_json::json!({
+                "kind": "hover", "occurredAtMs": 20, "durationMs": 1200, "text": "local"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn m3_bubble_directive_has_strict_bounded_protocol_fields() {
+        let directive = BubbleDirective {
+            protocol_version: PROTOCOL_VERSION,
+            sequence: 2,
+            id: 4,
+            category: BubbleCategory::Click,
+            text: "轻点，我又不是刷新按钮。".into(),
+            anchor: BubbleAnchor::AbovePet,
+            issued_at_ms: 1_000,
+            duration_ms: 2_800,
+            replace_policy: BubbleReplacePolicy::ReplaceCurrent,
+        };
+        assert!(directive.validate().is_ok());
+        assert!(BubbleDirective {
+            duration_ms: 999,
+            ..directive.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(BubbleDirective {
+            text: " ".into(),
+            ..directive.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(BubbleDirective {
+            protocol_version: 1,
+            ..directive
+        }
+        .validate()
+        .is_err());
+
+        let expired: BubbleExpiredObservation = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 2, "sequence": 2, "id": 4, "kind": "expired"
+        }))
+        .expect("expiry parses");
+        assert!(expired.validate().is_ok());
+    }
+
+    #[test]
+    fn m3_shared_protocol_fixture_is_consumed_by_rust() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/protocol/m3-personality-interaction.json"
+        ))
+        .expect("M3 fixture parses");
+        assert_eq!(fixture["protocolVersion"], PROTOCOL_VERSION);
+        for case in fixture["inputCases"].as_array().expect("input cases") {
+            let observation: InputObservation = serde_json::from_value(case["observation"].clone())
+                .expect("fixture input observation");
+            assert!(observation.validate().is_ok());
+        }
+        for case in fixture["bubbleCases"].as_array().expect("bubble cases") {
+            let directive: BubbleDirective = serde_json::from_value(case["directive"].clone())
+                .expect("fixture bubble directive");
+            assert!(directive.validate().is_ok());
+        }
+        for case in fixture["expiryCases"].as_array().expect("expiry cases") {
+            let observation: BubbleExpiredObservation =
+                serde_json::from_value(case["observation"].clone())
+                    .expect("fixture expiry observation");
+            assert!(observation.validate().is_ok());
+        }
+        assert!(serde_json::from_value::<BubbleDirective>(
+            fixture["staleAndInvalid"][0]["directive"].clone()
+        )
+        .expect("unknown version is structurally parseable")
+        .validate()
+        .is_err());
+    }
 
     #[test]
     fn m1_motion_plan_requires_a_contiguous_phase_schedule() {
@@ -489,9 +954,48 @@ mod tests {
         }
         .apply(&mut settings);
 
-        assert_eq!(settings.normalized_x, 1.0);
+        assert_eq!(settings.safe_position.normalized_x, 1.0);
         assert_eq!(settings.tutorial_step, 0);
-        assert_eq!(settings.monitor_id, None);
+        assert_eq!(settings.safe_position.monitor_id, None);
+    }
+
+    #[test]
+    fn m4_settings_v3_defaults_have_one_canonical_safe_position() {
+        let settings = PetSettings::default();
+        let value = serde_json::to_value(&settings).unwrap();
+
+        assert_eq!(settings.schema_version, 3);
+        assert_eq!(settings.hit_test_mode, HitTestMode::Smart);
+        assert_eq!(settings.position_mode, PositionMode::Fixed);
+        assert_eq!(settings.rhythm_preset, RhythmPreset::Default);
+        assert_eq!(settings.speech_frequency, SpeechFrequency::Default);
+        assert_eq!(settings.safe_position.normalized_x, 0.86);
+        assert_eq!(settings.safe_position.normalized_y, 1.0);
+        assert!(value.get("safePosition").is_some());
+        assert!(value.get("monitorId").is_none());
+        assert!(value.get("normalizedX").is_none());
+    }
+
+    #[test]
+    fn m4_patch_updates_and_normalizes_the_canonical_safe_position() {
+        let mut settings = PetSettings::default();
+        SettingsPatch {
+            hit_test_mode: Some(HitTestMode::ClickThrough),
+            position_mode: Some(PositionMode::Fixed),
+            rhythm_preset: Some(RhythmPreset::Calm),
+            speech_frequency: Some(SpeechFrequency::Quiet),
+            monitor_id: Some(Some("  ".into())),
+            normalized_x: Some(9.0),
+            ..Default::default()
+        }
+        .apply(&mut settings);
+
+        assert_eq!(settings.hit_test_mode, HitTestMode::ClickThrough);
+        assert_eq!(settings.position_mode, PositionMode::Fixed);
+        assert_eq!(settings.rhythm_preset, RhythmPreset::Calm);
+        assert_eq!(settings.speech_frequency, SpeechFrequency::Quiet);
+        assert_eq!(settings.safe_position.monitor_id, None);
+        assert_eq!(settings.safe_position.normalized_x, 1.0);
     }
 
     #[test]

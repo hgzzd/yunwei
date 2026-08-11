@@ -60,6 +60,12 @@ for (const label of ["pet", "bubble"]) {
   assert(window.alwaysOnTop === true, `${label} 窗口必须置顶`);
   assert(window.skipTaskbar === true, `${label} 窗口必须跳过任务栏`);
   assert(window.resizable === false, `${label} 窗口不可缩放`);
+  assert(window.fullscreen !== true, `${label} 窗口不得使用全屏透明覆盖层`);
+}
+
+const pet = windows.get("pet");
+if (pet) {
+  assert(pet.width === 300 && pet.height === 300, "pet 窗口必须保持 300×300 小窗口");
 }
 
 const bubble = windows.get("bubble");

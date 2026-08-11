@@ -25,18 +25,37 @@ pub struct PlannerConfig {
 impl Default for PlannerConfig {
     fn default() -> Self {
         Self {
-            first_action_min_ms: 8_000,
-            first_action_max_ms: 15_000,
+            first_action_min_ms: 480_000,
+            first_action_max_ms: 900_000,
             action_min_ms: ACTION_MIN_MS,
             action_max_ms: ACTION_MAX_MS,
-            walk_probability_percent: 75,
-            walk_min_ms: 2_400,
-            walk_max_ms: 3_600,
-            walk_speed_logical_per_second: 65.0,
+            // Companion mode never jumps by itself. The historic jump plans
+            // are kept for protocol compatibility and explicit planner tests.
+            walk_probability_percent: 100,
+            walk_min_ms: 700,
+            walk_max_ms: 1_400,
+            walk_speed_logical_per_second: 45.0,
             jump_cooldown_ms: 60_000,
             jump_distance_logical: 96.0,
             jump_height_logical: 72.0,
         }
+    }
+}
+
+impl PlannerConfig {
+    pub fn for_rhythm(preset: crate::model::RhythmPreset) -> Self {
+        let mut config = Self::default();
+        (
+            config.first_action_min_ms,
+            config.first_action_max_ms,
+            config.action_min_ms,
+            config.action_max_ms,
+        ) = match preset {
+            crate::model::RhythmPreset::Calm => (1_200_000, 2_100_000, 1_500_000, 2_700_000),
+            crate::model::RhythmPreset::Default => (480_000, 900_000, 720_000, 1_500_000),
+            crate::model::RhythmPreset::Lively => (180_000, 420_000, 300_000, 720_000),
+        };
+        config
     }
 }
 
@@ -153,6 +172,24 @@ impl<R: RandomSource> BehaviorPlanner<R> {
     }
     pub fn next_action_due_at_ms(&self) -> u64 {
         self.next_action_due_at_ms
+    }
+
+    pub fn set_rhythm(
+        &mut self,
+        preset: crate::model::RhythmPreset,
+        now_ms: u64,
+    ) -> Option<MotionPlan> {
+        self.config = PlannerConfig::for_rhythm(preset);
+        if self.dragging || self.behavior != BehaviorState::Idle {
+            return None;
+        }
+        let delay = self
+            .rng
+            .range(self.config.action_min_ms, self.config.action_max_ms);
+        let plan = self.idle_plan(now_ms, delay);
+        self.next_action_due_at_ms = now_ms.saturating_add(delay);
+        self.active_plan = plan.clone();
+        Some(plan)
     }
 
     pub fn begin_drag(&mut self, now_ms: u64) -> MotionPlan {
@@ -426,8 +463,8 @@ impl<R: RandomSource> BehaviorPlanner<R> {
     }
 }
 
-const ACTION_MIN_MS: u64 = 15_000;
-const ACTION_MAX_MS: u64 = 45_000;
+const ACTION_MIN_MS: u64 = 720_000;
+const ACTION_MAX_MS: u64 = 1_500_000;
 const DRAG_PLAN_DURATION_MS: u64 = 60_000;
 
 #[derive(Debug)]
@@ -461,6 +498,42 @@ impl RandomSource for Lcg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::RhythmPreset;
+
+    #[test]
+    fn m4_rhythm_presets_have_the_authoritative_bounded_cadence() {
+        let calm = PlannerConfig::for_rhythm(RhythmPreset::Calm);
+        assert_eq!(
+            (calm.first_action_min_ms, calm.first_action_max_ms),
+            (1_200_000, 2_100_000)
+        );
+        assert_eq!(
+            (calm.action_min_ms, calm.action_max_ms),
+            (1_500_000, 2_700_000)
+        );
+
+        let normal = PlannerConfig::for_rhythm(RhythmPreset::Default);
+        assert_eq!(
+            (normal.first_action_min_ms, normal.first_action_max_ms),
+            (480_000, 900_000)
+        );
+        assert_eq!(
+            (normal.action_min_ms, normal.action_max_ms),
+            (720_000, 1_500_000)
+        );
+
+        let lively = PlannerConfig::for_rhythm(RhythmPreset::Lively);
+        assert_eq!(
+            (lively.first_action_min_ms, lively.first_action_max_ms),
+            (180_000, 420_000)
+        );
+        assert_eq!(
+            (lively.action_min_ms, lively.action_max_ms),
+            (300_000, 720_000)
+        );
+        assert_eq!(normal.walk_probability_percent, 100);
+        assert_eq!((normal.walk_min_ms, normal.walk_max_ms), (700, 1_400));
+    }
     use crate::model::{Footing, FootingSource, MotionKind, WorldPoint};
 
     struct ScriptedRng {
@@ -491,8 +564,14 @@ mod tests {
             max_x_logical: 500.0,
             source: FootingSource::DesktopWorkArea,
         };
+        let mut config = PlannerConfig::default();
+        // Jumping remains covered as an explicit legacy-plan constraint, but
+        // it is not part of the companion's default autonomous behaviour.
+        config.walk_probability_percent = 75;
+        config.first_action_min_ms = 8_000;
+        config.first_action_max_ms = 8_000;
         let mut planner = BehaviorPlanner::new(
-            PlannerConfig::default(),
+            config,
             ScriptedRng::new(vec![8_000, 99, 2_400, 0]),
             WorldPoint::new("primary", 100.0, 420.0),
             footing,
