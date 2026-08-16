@@ -43,6 +43,12 @@ pub(crate) enum DiagnosticOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiagnosticErrorCode {
     InvalidData,
+    RendererProtocol,
+    RendererDimensions,
+    RendererEmptyFrame,
+    RendererOpaqueCount,
+    RendererEpochMismatch,
+    RendererStaleSequence,
     NotFound,
     PermissionDenied,
     Unavailable,
@@ -80,6 +86,231 @@ impl DiagnosticEvent {
         }
         line.push_str("}\n");
         line
+    }
+}
+
+/// A privacy-preserving account of one authoritative runtime transition.
+///
+/// All identifiers are opaque numeric correlation IDs and every descriptive
+/// value is a closed enum. Deliberately absent are coordinates and arbitrary
+/// strings such as window titles, speech text, paths, or messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RuntimeOutcome {
+    pub timestamp_ms: u64,
+    pub session_id: Option<u64>,
+    pub plan_id: Option<u64>,
+    pub directive_id: Option<u64>,
+    pub bubble_id: Option<u64>,
+    pub stage: RuntimeStage,
+    pub result_code: RuntimeResultCode,
+    pub latency_bucket: RuntimeLatencyBucket,
+}
+
+/// Sparse acceptance milestones complement high-volume runtime outcomes.
+/// The event enum makes invalid combinations unrepresentable while retaining
+/// only opaque IDs and closed vocabulary suitable for local diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RuntimeMilestone {
+    pub timestamp_ms: u64,
+    pub runtime_elapsed_ms: u64,
+    pub visible_session_epoch: u64,
+    pub event: RuntimeMilestoneEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeMilestoneEvent {
+    VisibleSessionStarted {
+        reason: RuntimeSessionReason,
+    },
+    MotionStarted {
+        plan_id: u64,
+        kind: RuntimeMotionKind,
+    },
+    MotionCompleted {
+        plan_id: u64,
+        kind: RuntimeMotionKind,
+    },
+    InPlaceStarted {
+        directive_id: u64,
+        source: RuntimeActionSource,
+    },
+    BubblePresented {
+        bubble_id: u64,
+        source: RuntimeBubbleSource,
+    },
+    EnvironmentVisibilityChanged {
+        visible: bool,
+        reason: RuntimeEnvironmentVisibilityReason,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeSessionReason {
+    Startup,
+    VisibilityRestored,
+    ClockDiscontinuity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeMotionKind {
+    Walk,
+    Jump,
+    Landing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeActionSource {
+    Liveness,
+    Interaction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeBubbleSource {
+    Tutorial,
+    Interaction,
+    Ambient,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeEnvironmentVisibilityReason {
+    Available,
+    Fullscreen,
+    SpecifiedApp,
+    DesktopOnlyForeground,
+    MonitorUnavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeStage {
+    PointerSession,
+    MotionPlan,
+    InPlaceDirective,
+    BubbleDelivery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeResultCode {
+    Accepted,
+    Presented,
+    Completed,
+    Cancelled,
+    RejectedStale,
+    TimedOut,
+    PortFailed,
+    Suppressed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeLatencyBucket {
+    Under16Ms,
+    From16To49Ms,
+    From50To249Ms,
+    From250To999Ms,
+    AtLeast1s,
+}
+
+impl RuntimeLatencyBucket {
+    pub(crate) const fn from_elapsed_ms(elapsed_ms: u64) -> Self {
+        match elapsed_ms {
+            0..=15 => Self::Under16Ms,
+            16..=49 => Self::From16To49Ms,
+            50..=249 => Self::From50To249Ms,
+            250..=999 => Self::From250To999Ms,
+            _ => Self::AtLeast1s,
+        }
+    }
+}
+
+impl RuntimeOutcome {
+    pub(crate) fn to_json_line(&self) -> String {
+        let mut line = format!(
+            "{{\"timestampMs\":{},\"stage\":\"{}\",\"resultCode\":\"{}\",\"latencyBucket\":\"{}\"",
+            self.timestamp_ms,
+            self.stage.as_str(),
+            self.result_code.as_str(),
+            self.latency_bucket.as_str(),
+        );
+        for (name, id) in [
+            ("sessionId", self.session_id),
+            ("planId", self.plan_id),
+            ("directiveId", self.directive_id),
+            ("bubbleId", self.bubble_id),
+        ] {
+            if let Some(id) = id {
+                line.push_str(&format!(",\"{name}\":{id}"));
+            }
+        }
+        line.push_str("}\n");
+        line
+    }
+}
+
+impl RuntimeMilestone {
+    pub(crate) fn to_json_line(&self) -> String {
+        let mut line = format!(
+            "{{\"timestampMs\":{},\"runtimeElapsedMs\":{},\"visibleSessionEpoch\":{}",
+            self.timestamp_ms, self.runtime_elapsed_ms, self.visible_session_epoch
+        );
+        match self.event {
+            RuntimeMilestoneEvent::VisibleSessionStarted { reason } => {
+                line.push_str(&format!(
+                    ",\"milestone\":\"visibleSessionStarted\",\"sessionReason\":\"{}\"",
+                    reason.as_str()
+                ));
+            }
+            RuntimeMilestoneEvent::MotionStarted { plan_id, kind } => {
+                line.push_str(&format!(
+                    ",\"milestone\":\"motionStarted\",\"planId\":{plan_id},\"motionKind\":\"{}\"",
+                    kind.as_str()
+                ));
+            }
+            RuntimeMilestoneEvent::MotionCompleted { plan_id, kind } => {
+                line.push_str(&format!(
+                    ",\"milestone\":\"motionCompleted\",\"planId\":{plan_id},\"motionKind\":\"{}\"",
+                    kind.as_str()
+                ));
+            }
+            RuntimeMilestoneEvent::InPlaceStarted {
+                directive_id,
+                source,
+            } => {
+                line.push_str(&format!(
+                    ",\"milestone\":\"inPlaceStarted\",\"directiveId\":{directive_id},\"actionSource\":\"{}\"",
+                    source.as_str()
+                ));
+            }
+            RuntimeMilestoneEvent::BubblePresented { bubble_id, source } => {
+                line.push_str(&format!(
+                    ",\"milestone\":\"bubblePresented\",\"bubbleId\":{bubble_id},\"bubbleSource\":\"{}\"",
+                    source.as_str()
+                ));
+            }
+            RuntimeMilestoneEvent::EnvironmentVisibilityChanged { visible, reason } => {
+                line.push_str(&format!(
+                    ",\"milestone\":\"environmentVisibilityChanged\",\"visible\":{visible},\"visibilityReason\":\"{}\"",
+                    reason.as_str()
+                ));
+            }
+        }
+        line.push_str("}\n");
+        line
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DiagnosticRecord {
+    System(DiagnosticEvent),
+    Runtime(RuntimeOutcome),
+    Milestone(RuntimeMilestone),
+}
+
+impl DiagnosticRecord {
+    fn to_json_line(&self) -> String {
+        match self {
+            Self::System(event) => event.to_json_line(),
+            Self::Runtime(outcome) => outcome.to_json_line(),
+            Self::Milestone(milestone) => milestone.to_json_line(),
+        }
     }
 }
 
@@ -123,10 +354,65 @@ string_enum!(DiagnosticOutcome, {
 });
 string_enum!(DiagnosticErrorCode, {
     DiagnosticErrorCode::InvalidData => "invalidData",
+    DiagnosticErrorCode::RendererProtocol => "rendererProtocol",
+    DiagnosticErrorCode::RendererDimensions => "rendererDimensions",
+    DiagnosticErrorCode::RendererEmptyFrame => "rendererEmptyFrame",
+    DiagnosticErrorCode::RendererOpaqueCount => "rendererOpaqueCount",
+    DiagnosticErrorCode::RendererEpochMismatch => "rendererEpochMismatch",
+    DiagnosticErrorCode::RendererStaleSequence => "rendererStaleSequence",
     DiagnosticErrorCode::NotFound => "notFound",
     DiagnosticErrorCode::PermissionDenied => "permissionDenied",
     DiagnosticErrorCode::Unavailable => "unavailable",
     DiagnosticErrorCode::IoFailure => "ioFailure",
+});
+string_enum!(RuntimeStage, {
+    RuntimeStage::PointerSession => "pointerSession",
+    RuntimeStage::MotionPlan => "motionPlan",
+    RuntimeStage::InPlaceDirective => "inPlaceDirective",
+    RuntimeStage::BubbleDelivery => "bubbleDelivery",
+});
+string_enum!(RuntimeResultCode, {
+    RuntimeResultCode::Accepted => "accepted",
+    RuntimeResultCode::Presented => "presented",
+    RuntimeResultCode::Completed => "completed",
+    RuntimeResultCode::Cancelled => "cancelled",
+    RuntimeResultCode::RejectedStale => "rejectedStale",
+    RuntimeResultCode::TimedOut => "timedOut",
+    RuntimeResultCode::PortFailed => "portFailed",
+    RuntimeResultCode::Suppressed => "suppressed",
+});
+string_enum!(RuntimeLatencyBucket, {
+    RuntimeLatencyBucket::Under16Ms => "under16Ms",
+    RuntimeLatencyBucket::From16To49Ms => "16To49Ms",
+    RuntimeLatencyBucket::From50To249Ms => "50To249Ms",
+    RuntimeLatencyBucket::From250To999Ms => "250To999Ms",
+    RuntimeLatencyBucket::AtLeast1s => "atLeast1s",
+});
+string_enum!(RuntimeSessionReason, {
+    RuntimeSessionReason::Startup => "startup",
+    RuntimeSessionReason::VisibilityRestored => "visibilityRestored",
+    RuntimeSessionReason::ClockDiscontinuity => "clockDiscontinuity",
+});
+string_enum!(RuntimeMotionKind, {
+    RuntimeMotionKind::Walk => "walk",
+    RuntimeMotionKind::Jump => "jump",
+    RuntimeMotionKind::Landing => "landing",
+});
+string_enum!(RuntimeActionSource, {
+    RuntimeActionSource::Liveness => "liveness",
+    RuntimeActionSource::Interaction => "interaction",
+});
+string_enum!(RuntimeBubbleSource, {
+    RuntimeBubbleSource::Tutorial => "tutorial",
+    RuntimeBubbleSource::Interaction => "interaction",
+    RuntimeBubbleSource::Ambient => "ambient",
+});
+string_enum!(RuntimeEnvironmentVisibilityReason, {
+    RuntimeEnvironmentVisibilityReason::Available => "available",
+    RuntimeEnvironmentVisibilityReason::Fullscreen => "fullscreen",
+    RuntimeEnvironmentVisibilityReason::SpecifiedApp => "specifiedApp",
+    RuntimeEnvironmentVisibilityReason::DesktopOnlyForeground => "desktopOnlyForeground",
+    RuntimeEnvironmentVisibilityReason::MonitorUnavailable => "monitorUnavailable",
 });
 
 /// Minimal storage port. Production code owns paths and filesystem behavior;
@@ -258,9 +544,9 @@ impl DiagnosticRecorder {
     pub(crate) fn record<S: DiagnosticSink>(
         &self,
         sink: &mut S,
-        event: &DiagnosticEvent,
+        record: &DiagnosticRecord,
     ) -> RecordOutcome {
-        let line = event.to_json_line();
+        let line = record.to_json_line();
         let line_len = line.len() as u64;
         if line_len > self.max_bytes {
             return RecordOutcome::DroppedOversized;
@@ -337,6 +623,165 @@ mod tests {
     }
 
     #[test]
+    fn runtime_outcome_serializes_only_closed_non_sensitive_fields() {
+        let outcome = RuntimeOutcome {
+            timestamp_ms: 84,
+            session_id: Some(11),
+            plan_id: Some(12),
+            directive_id: Some(13),
+            bubble_id: Some(14),
+            stage: RuntimeStage::BubbleDelivery,
+            result_code: RuntimeResultCode::Presented,
+            latency_bucket: RuntimeLatencyBucket::From50To249Ms,
+        };
+
+        let line = outcome.to_json_line();
+        let value: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        let object = value.as_object().expect("runtime outcome object");
+        let mut keys = object.keys().map(String::as_str).collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "bubbleId",
+                "directiveId",
+                "latencyBucket",
+                "planId",
+                "resultCode",
+                "sessionId",
+                "stage",
+                "timestampMs",
+            ]
+        );
+        assert_eq!(object["stage"], "bubbleDelivery");
+        assert_eq!(object["resultCode"], "presented");
+        assert_eq!(object["latencyBucket"], "50To249Ms");
+        for forbidden in ["coordinate", "x", "y", "title", "text", "path", "message"] {
+            assert!(!object.contains_key(forbidden), "forbidden key {forbidden}");
+        }
+    }
+
+    #[test]
+    fn runtime_milestone_serializes_typed_ambient_evidence_on_the_monotonic_epoch() {
+        let milestone = RuntimeMilestone {
+            timestamp_ms: 84,
+            runtime_elapsed_ms: 131_100,
+            visible_session_epoch: 2,
+            event: RuntimeMilestoneEvent::BubblePresented {
+                bubble_id: 14,
+                source: RuntimeBubbleSource::Ambient,
+            },
+        };
+
+        let line = milestone.to_json_line();
+        let value: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        let object = value.as_object().expect("runtime milestone object");
+        let mut keys = object.keys().map(String::as_str).collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "bubbleId",
+                "bubbleSource",
+                "milestone",
+                "runtimeElapsedMs",
+                "timestampMs",
+                "visibleSessionEpoch",
+            ]
+        );
+        assert_eq!(object["milestone"], "bubblePresented");
+        assert_eq!(object["bubbleSource"], "ambient");
+        for forbidden in ["coordinate", "x", "y", "title", "text", "path", "message"] {
+            assert!(!object.contains_key(forbidden), "forbidden key {forbidden}");
+        }
+    }
+
+    #[test]
+    fn runtime_milestone_serializes_environment_visibility_without_window_details() {
+        let milestone = RuntimeMilestone {
+            timestamp_ms: 85,
+            runtime_elapsed_ms: 12_000,
+            visible_session_epoch: 1,
+            event: RuntimeMilestoneEvent::EnvironmentVisibilityChanged {
+                visible: false,
+                reason: RuntimeEnvironmentVisibilityReason::Fullscreen,
+            },
+        };
+
+        let line = milestone.to_json_line();
+        let value: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
+        let object = value.as_object().expect("runtime milestone object");
+        assert_eq!(object["milestone"], "environmentVisibilityChanged");
+        assert_eq!(object["visible"], false);
+        assert_eq!(object["visibilityReason"], "fullscreen");
+        for forbidden in ["coordinate", "x", "y", "title", "text", "path", "message"] {
+            assert!(!object.contains_key(forbidden), "forbidden key {forbidden}");
+        }
+    }
+
+    #[test]
+    fn runtime_latency_is_reduced_to_a_bounded_bucket() {
+        assert_eq!(
+            RuntimeLatencyBucket::from_elapsed_ms(0),
+            RuntimeLatencyBucket::Under16Ms
+        );
+        assert_eq!(
+            RuntimeLatencyBucket::from_elapsed_ms(15),
+            RuntimeLatencyBucket::Under16Ms
+        );
+        assert_eq!(
+            RuntimeLatencyBucket::from_elapsed_ms(16),
+            RuntimeLatencyBucket::From16To49Ms
+        );
+        assert_eq!(
+            RuntimeLatencyBucket::from_elapsed_ms(50),
+            RuntimeLatencyBucket::From50To249Ms
+        );
+        assert_eq!(
+            RuntimeLatencyBucket::from_elapsed_ms(250),
+            RuntimeLatencyBucket::From250To999Ms
+        );
+        assert_eq!(
+            RuntimeLatencyBucket::from_elapsed_ms(1_000),
+            RuntimeLatencyBucket::AtLeast1s
+        );
+        assert_eq!(
+            RuntimeLatencyBucket::from_elapsed_ms(u64::MAX),
+            RuntimeLatencyBucket::AtLeast1s
+        );
+    }
+
+    #[test]
+    fn runtime_outcomes_share_the_bounded_best_effort_sink() {
+        let record = DiagnosticRecord::Runtime(RuntimeOutcome {
+            timestamp_ms: 84,
+            session_id: None,
+            plan_id: Some(12),
+            directive_id: None,
+            bubble_id: None,
+            stage: RuntimeStage::MotionPlan,
+            result_code: RuntimeResultCode::Completed,
+            latency_bucket: RuntimeLatencyBucket::Under16Ms,
+        });
+        let recorder = DiagnosticRecorder::new(512, 2);
+        let mut sink = FakeSink::default();
+        assert_eq!(recorder.record(&mut sink, &record), RecordOutcome::Recorded);
+        assert_eq!(sink.lines.len(), 1);
+        assert!(sink.lines[0].contains("\"stage\":\"motionPlan\""));
+
+        let mut failed_sink = FakeSink {
+            fail_append: true,
+            ..FakeSink::default()
+        };
+        let business_result = Ok::<_, &'static str>("window position applied");
+        assert_eq!(
+            recorder.record(&mut failed_sink, &record),
+            RecordOutcome::Degraded(DiagnosticFailureStage::Append)
+        );
+        assert_eq!(business_result, Ok("window position applied"));
+    }
+
+    #[test]
     fn json_line_contains_only_allowlisted_structured_fields() {
         let line = event().to_json_line();
         assert_eq!(line, "{\"timestampMs\":42,\"level\":\"warn\",\"component\":\"settings\",\"operation\":\"load\",\"outcome\":\"recovered\",\"errorCode\":\"invalidData\",\"count\":1}\n");
@@ -353,7 +798,7 @@ mod tests {
             ..FakeSink::default()
         };
         let recorder = DiagnosticRecorder::new(event_len, 2);
-        let outcome = recorder.record(&mut sink, &event());
+        let outcome = recorder.record(&mut sink, &DiagnosticRecord::System(event()));
         assert_eq!(sink.rotations, vec![2]);
         assert_eq!(sink.lines.len(), 1);
         assert_eq!(outcome, RecordOutcome::RecordedAfterRotation);
@@ -367,7 +812,7 @@ mod tests {
             ..FakeSink::default()
         };
         assert_eq!(
-            recorder.record(&mut append_failure, &event()),
+            recorder.record(&mut append_failure, &DiagnosticRecord::System(event())),
             RecordOutcome::Degraded(DiagnosticFailureStage::Append)
         );
 
@@ -377,7 +822,7 @@ mod tests {
             ..FakeSink::default()
         };
         assert_eq!(
-            recorder.record(&mut rotate_failure, &event()),
+            recorder.record(&mut rotate_failure, &DiagnosticRecord::System(event())),
             RecordOutcome::Degraded(DiagnosticFailureStage::Rotate)
         );
     }
@@ -389,7 +834,7 @@ mod tests {
         assert_eq!(recorder.backups(), MAX_BACKUPS);
         let mut sink = FakeSink::default();
         assert_eq!(
-            recorder.record(&mut sink, &event()),
+            recorder.record(&mut sink, &DiagnosticRecord::System(event())),
             RecordOutcome::DroppedOversized
         );
         assert!(sink.lines.is_empty());

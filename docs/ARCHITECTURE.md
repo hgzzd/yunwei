@@ -38,7 +38,7 @@ TypeScript + Canvas      TypeScript + DOM/CSS
 ### TypeScript + Canvas（表现层）
 
 - `InputSampler`：归一化 Pointer Event，识别前端可观测的手势事实并发送给 Rust。
-- `PlanPlayer`：接收 Rust 的 `MotionPlan`/`RenderDirective`，按时间戳插值，驱动 Canvas 帧、翻转与局部微动作；不能生成目标坐标或替代动作。
+- `PresentationPlayerV3`：从一个严格、有序的完整 `RuntimeSnapshotV3` 同步可见性、运动和原地动作；只用 Rust 下发的相对已过时长/剩余时长与本地接收时间播放，不能生成目标坐标或替代动作。
 - `SpriteRenderer`：图集加载、帧选择、DPI Canvas 和资源失败降级。
 - `BubblePresenter`：只显示 Rust 指令指定的类别/文本/时长/锚点；不自选语料。
 - `tauri-bridge.ts`：唯一 IPC 边界，负责协议版本和载荷校验。
@@ -50,26 +50,30 @@ TypeScript + Canvas      TypeScript + DOM/CSS
 | 高层行为状态机 | Rust | Idle、Walk、Jump、Land、Dragged、Hidden | 决定意图、允许迁移、计划、冷却和中断 |
 | 表现状态机 | TypeScript/Canvas | 起步、腾空上行、顶点、下落、落地缓冲、眨眼、尾巴摆动 | 只能在 Rust 下达行为范围内播放；动画结束可回报事实 |
 
-`PetState`、`BehaviorEngine`、`PetSettings`、`SettingsStore`、`platform.rs`、`runtime.ts`、`SpriteRenderer`、`GestureTracker` 是当前仓库的基础。后续实施应在这些清晰边界附近拆分模块，不把新的规划继续堆进 `src-tauri/src/lib.rs`。
+`RuntimeCore`、`BehaviorPlanner`、`PointerSession`、`PetSettings`、`SettingsStore`、`platform.rs`、`PresentationPlayerV3`、`runtime.ts` 和 `SpriteRenderer` 是当前仓库的基础。后续实施应在这些清晰边界附近拆分模块，不把新的规划继续堆进 `src-tauri/src/lib.rs`。
 
 ## 目标协议
 
-所有跨端载荷均使用 `camelCase`、显式 `protocolVersion`、稳定 ID、单调 `sequence` 和 Rust 时间戳。未知版本、非法枚举或过期序号必须安全忽略并记录诊断。
+所有跨端载荷均使用 `camelCase`、显式 `protocolVersion`、稳定 ID 和单调 `sequence`。跨进程不比较 Rust monotonic、`performance.now()`、`Date.now()` 或 UNIX 时间；Rust 只发送相对已过时长、剩余时长和关联 ID。未知版本、未知字段、非法组合、跨会话 epoch 或过期序号必须安全忽略并记录脱敏诊断。
 
 ```ts
 type NativeToWeb =
-  | { protocolVersion: 2; sequence: number; kind: "renderDirective"; directive: RenderDirective }
-  | { protocolVersion: 2; sequence: number; kind: "motionPlan"; plan: MotionPlan }
-  | { protocolVersion: 2; sequence: number; kind: "bubbleDirective"; bubble: BubbleDirective }
-  | { protocolVersion: 2; sequence: number; kind: "runtimeSnapshot"; snapshot: RuntimeSnapshot };
+  | RuntimeSnapshotV3
+  | PointerSessionAckV3
+  | PointerSessionEndedV3
+  | BubbleEpochMessageV3
+  | BubblePresentationAcceptedV3;
 
 type WebToNative =
-  | { protocolVersion: 2; kind: "inputObserved"; observation: InputObservation }
-  | { protocolVersion: 2; kind: "animationObserved"; observation: AnimationObservation }
-  | { protocolVersion: 2; kind: "settingsRequested"; patch: SettingsPatch };
+  | PointerSessionOpenV3
+  | InputObservationV3
+  | PointerSessionCloseV3
+  | InPlaceActionObservationV3
+  | BubbleRendererReadyV3
+  | BubbleEpochMessageV3;
 ```
 
-本次协议采用破坏性 v2 切换：生产者、消费者和共享夹具同步升级，运行时不保留 `pet://state`、`pet://bubble` 或 v1 兼容回退路径。
+运行时协议采用破坏性 v3 切换：生产者、消费者和共享夹具同步升级，运行时不保留 v2、`pet://state`、`pet://bubble`、`move_pet` 或无 Pointer Session 的拖拽回退路径。设置持久化独立采用 schema v4；设置页只请求 patch 并呈现 Rust 返回的完整快照。
 
 ## 坐标与窗口模型
 
@@ -84,4 +88,4 @@ Windows API 必须藏在窄 trait 后，例如 `EnvironmentPort`、`WindowPort`�
 
 ## 现有代码与目标差距
 
-当前 Rust `BehaviorPlanner` 已独占行为、位置、落脚点和版本化运动计划，环境策略负责显示器、DPI、前台窗口与可见性；`SpeechEngine` 再从这两类权威状态派生活动上下文，统一决定互动应答、语料、冷却、去重和低频 ambient 气泡。TypeScript 只采样输入事实、播放运动计划并呈现 Rust 指令。设置页、结构化日志和发布验收仍属于 M4。
+当前 Rust `RuntimeCore`/`BehaviorPlanner` 独占行为、位置、落脚点、Pointer Session、窗口运动和版本化表现计划，环境策略负责显示器、DPI、前台窗口与可见性；`LivenessScheduler` 和 `SpeechEngine` 从这些权威状态派生动作与表达机会，统一决定互动应答、语料、冷却、去重和低频 ambient 气泡。TypeScript 只采样输入事实、播放完整 v3 快照并呈现 Rust 指令。设置页、托盘、结构化诊断和生命周期能力已通过 Rust 权威端口接入；原生 Windows 候选与稳定性仍需单独验收。

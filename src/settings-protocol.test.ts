@@ -13,8 +13,9 @@ describe("M4 settings protocol", () => {
     const parsed = parseSettingsSnapshot(fixture.authoritativeSnapshots[0]?.snapshot);
 
     expect(parsed).toEqual(fixture.authoritativeSnapshots[0]?.snapshot);
-    expect(parsed?.settings.safePosition.normalizedX).toBe(0.86);
-    expect(parsed?.settings.safePosition.normalizedY).toBe(1);
+    expect(parsed?.settings.homeAnchor.normalizedAnchorX).toBe(0.86);
+    expect(parsed?.settings.homeAnchor.normalizedAnchorY).toBe(1);
+    expect(parsed?.settings.homeAnchor.reference).toBe("spriteBottomCenter");
   });
 
   it("rejects unknown versions, unknown enums, unsafe status messages, and extra fields", () => {
@@ -35,14 +36,28 @@ describe("M4 settings protocol", () => {
       ...valid,
       settings: {
         ...valid?.settings,
-        safePosition: { ...valid?.settings.safePosition, normalizedX: 1.01 },
+        homeAnchor: { ...valid?.settings.homeAnchor, normalizedAnchorX: 1.01 },
       },
     })).toBeNull();
     expect(parseSettingsSnapshot({
       ...valid,
       settings: {
         ...valid?.settings,
-        safePosition: { ...valid?.settings.safePosition, normalizedY: -0.01 },
+        homeAnchor: { ...valid?.settings.homeAnchor, normalizedAnchorY: -0.01 },
+      },
+    })).toBeNull();
+    expect(parseSettingsSnapshot({
+      ...valid,
+      settings: {
+        ...valid?.settings,
+        homeAnchor: { ...valid?.settings.homeAnchor, reference: "windowTopLeft" },
+      },
+    })).toBeNull();
+    expect(parseSettingsSnapshot({
+      ...valid,
+      settings: {
+        ...valid?.settings,
+        homeAnchor: { ...valid?.settings.homeAnchor, futureField: true },
       },
     })).toBeNull();
     expect(parseSettingsSnapshot({

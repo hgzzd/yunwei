@@ -30,6 +30,8 @@ describe("PlanPlayer", () => {
     expect(player.sample(1_510)?.phase).toBe("jumpApex");
     expect(player.sample(1_510)?.position.yLogical).toBeLessThan(420);
     expect(player.acceptMotionPlan({ ...jump, sequence: 1, id: 8 })).toBe(false);
+    expect(player.needsAnimation(1_510)).toBe(true);
+    expect(player.needsAnimation(2_500)).toBe(false);
   });
 
   it("consumes the shared Rust protocol fixture", () => {

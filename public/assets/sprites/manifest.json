@@ -62,5 +62,85 @@
       "fps": 1,
       "loop": true
     }
+  },
+  "inPlaceActions": {
+    "breath": {
+      "imageUrl": "/assets/sprites/breath.png",
+      "frames": [0, 1, 2],
+      "fps": 4,
+      "loop": false,
+      "columns": 4,
+      "frameWidth": 256,
+      "frameHeight": 256,
+      "anchor": "bottomCenter",
+      "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "oneShot",
+      "interruption": "higherPriority",
+      "durationBounds": { "minMs": 700, "maxMs": 800 }
+    },
+    "earFlick": {
+      "imageUrl": "/assets/sprites/breath.png",
+      "frames": [0, 1, 2], "fps": 4, "loop": false, "columns": 3,
+      "frameWidth": 256, "frameHeight": 256,
+      "anchor": "bottomCenter", "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "oneShot", "interruption": "higherPriority",
+      "durationBounds": { "minMs": 700, "maxMs": 800 }
+    },
+    "headTilt": {
+      "imageUrl": "/assets/sprites/idle.png",
+      "frames": [0, 1, 0], "fps": 4, "loop": false, "columns": 4,
+      "frameWidth": 256, "frameHeight": 256,
+      "anchor": "bottomCenter", "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "oneShot", "interruption": "higherPriority",
+      "durationBounds": { "minMs": 700, "maxMs": 800 }
+    },
+    "earsBack": {
+      "imageUrl": "/assets/sprites/idle.png",
+      "frames": [0, 3, 0], "fps": 4, "loop": false, "columns": 4,
+      "frameWidth": 256, "frameHeight": 256,
+      "anchor": "bottomCenter", "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "oneShot", "interruption": "higherPriority",
+      "durationBounds": { "minMs": 700, "maxMs": 800 }
+    },
+    "relax": {
+      "imageUrl": "/assets/sprites/sit.png",
+      "frames": [0, 1, 2, 3], "fps": 6, "loop": false, "columns": 4,
+      "frameWidth": 256, "frameHeight": 256,
+      "anchor": "bottomCenter", "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "oneShot", "interruption": "higherPriority",
+      "durationBounds": { "minMs": 600, "maxMs": 800 }
+    },
+    "held": {
+      "imageUrl": "/assets/sprites/dragged.png",
+      "frames": [0], "fps": 1, "loop": true, "columns": 4,
+      "frameWidth": 256, "frameHeight": 256,
+      "anchor": "bottomCenter", "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "held", "interruption": "pointerSessionEnd",
+      "durationBounds": { "minMs": 100, "maxMs": 60000 }
+    },
+    "stretch": {
+      "imageUrl": "/assets/sprites/stretch.png",
+      "frames": [0, 1, 2, 3, 2, 1], "fps": 4, "loop": false, "columns": 4,
+      "frameWidth": 256, "frameHeight": 256,
+      "anchor": "bottomCenter", "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "oneShot", "interruption": "higherPriority",
+      "durationBounds": { "minMs": 1400, "maxMs": 1600 }
+    },
+    "sit": {
+      "imageUrl": "/assets/sprites/sit.png",
+      "frames": [0, 1, 2, 3], "fps": 2, "loop": false, "columns": 4,
+      "frameWidth": 256, "frameHeight": 256,
+      "anchor": "bottomCenter", "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "oneShot", "interruption": "higherPriority",
+      "durationBounds": { "minMs": 1900, "maxMs": 2100 }
+    },
+    "shortSleep": {
+      "imageUrl": "/assets/sprites/sleep.png",
+      "frames": [0, 1, 2, 3, 2, 1], "fps": 1, "loop": false, "columns": 4,
+      "frameWidth": 256, "frameHeight": 256,
+      "anchor": "bottomCenter", "anchorPoint": { "x": 128, "y": 256 },
+      "playback": "oneShot", "interruption": "higherPriority",
+      "durationBounds": { "minMs": 5900, "maxMs": 6100 }
+    }
   }
 }

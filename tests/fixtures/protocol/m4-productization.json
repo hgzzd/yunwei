@@ -6,16 +6,17 @@
         "protocolVersion": 2,
         "sequence": 7,
         "settings": {
-          "schemaVersion": 3,
+          "schemaVersion": 4,
           "scale": "medium",
           "soundEnabled": false,
           "autostartEnabled": false,
           "hitTestMode": "smart",
           "positionMode": "followFooting",
-          "safePosition": {
+          "homeAnchor": {
             "monitorId": null,
-            "normalizedX": 0.86,
-            "normalizedY": 1,
+            "normalizedAnchorX": 0.86,
+            "normalizedAnchorY": 1,
+            "reference": "spriteBottomCenter",
             "footingPreference": "desktopWorkArea",
             "lastKnownGoodAtMs": 0
           },
@@ -42,16 +43,17 @@
         "protocolVersion": 2,
         "sequence": 8,
         "settings": {
-          "schemaVersion": 3,
+          "schemaVersion": 4,
           "scale": "large",
           "soundEnabled": false,
           "autostartEnabled": true,
           "hitTestMode": "clickThrough",
           "positionMode": "fixed",
-          "safePosition": {
+          "homeAnchor": {
             "monitorId": "primary",
-            "normalizedX": 0.5,
-            "normalizedY": 0.5,
+            "normalizedAnchorX": 0.5,
+            "normalizedAnchorY": 0.5,
+            "reference": "spriteBottomCenter",
             "footingPreference": "desktopWorkArea",
             "lastKnownGoodAtMs": 1200
           },
@@ -90,13 +92,13 @@
         "protocolVersion": 2,
         "sequence": 9,
         "settings": {
-          "schemaVersion": 3,
+          "schemaVersion": 4,
           "scale": "huge",
           "soundEnabled": false,
           "autostartEnabled": false,
           "hitTestMode": "smart",
           "positionMode": "followFooting",
-          "safePosition": { "monitorId": null, "normalizedX": 0.86, "normalizedY": 1, "footingPreference": "desktopWorkArea", "lastKnownGoodAtMs": 0 },
+          "homeAnchor": { "monitorId": null, "normalizedAnchorX": 0.86, "normalizedAnchorY": 1, "reference": "spriteBottomCenter", "footingPreference": "desktopWorkArea", "lastKnownGoodAtMs": 0 },
           "rhythmPreset": "default",
           "speechFrequency": "default",
           "displayMode": "aboveNormalWindows",
@@ -113,13 +115,13 @@
         "protocolVersion": 2,
         "sequence": 9,
         "settings": {
-          "schemaVersion": 3,
+          "schemaVersion": 4,
           "scale": "medium",
           "soundEnabled": false,
           "autostartEnabled": false,
           "hitTestMode": "smart",
           "positionMode": "followFooting",
-          "safePosition": { "monitorId": null, "normalizedX": 0.86, "normalizedY": 1, "footingPreference": "desktopWorkArea", "lastKnownGoodAtMs": 0 },
+          "homeAnchor": { "monitorId": null, "normalizedAnchorX": 0.86, "normalizedAnchorY": 1, "reference": "spriteBottomCenter", "footingPreference": "desktopWorkArea", "lastKnownGoodAtMs": 0 },
           "rhythmPreset": "default",
           "speechFrequency": "default",
           "displayMode": "aboveNormalWindows",
@@ -167,11 +169,103 @@
     },
     {
       "name": "missing-and-unknown-fields",
-      "stored": { "schemaVersion": 3, "soundEnabled": true, "futureField": "ignored" }
+      "stored": { "schemaVersion": 4, "soundEnabled": true, "futureField": "ignored" }
     },
     {
       "name": "corrupt-json",
       "raw": "{not-json"
+    },
+    {
+      "name": "old-v3-safe-position",
+      "stored": {
+        "schemaVersion": 3,
+        "scale": "medium",
+        "safePosition": { "monitorId": "secondary", "normalizedX": 0.25, "normalizedY": 0.6 }
+      },
+      "migrationGeometry": { "workWidthPhysical": 1920, "workHeightPhysical": 1080, "petSizePhysical": 270, "scaleFactor": 1.5 },
+      "expectedHomeAnchor": { "monitorId": "secondary", "normalizedAnchorX": 0.28515625, "normalizedAnchorY": 0.7, "reference": "spriteBottomCenter" }
+    },
+    {
+      "name": "future-v5-read-only",
+      "stored": {
+        "schemaVersion": 5,
+        "scale": "large",
+        "futureField": { "mustRemain": true }
+      }
+    }
+  ],
+  "dropTransactionCases": [
+    {
+      "name": "provisional-then-file-commit",
+      "applyResults": [true],
+      "persistResult": true,
+      "hideResult": true,
+      "expectedOutcome": "committed",
+      "expectedCalls": ["apply", "persist"]
+    },
+    {
+      "name": "save-failure-compensates-origin",
+      "applyResults": [true, true],
+      "persistResult": false,
+      "hideResult": true,
+      "expectedOutcome": "recoveredPersist",
+      "expectedCalls": ["apply", "persist", "apply"]
+    },
+    {
+      "name": "compensation-failure-hides",
+      "applyResults": [true, false],
+      "persistResult": false,
+      "hideResult": true,
+      "expectedOutcome": "hiddenPersist",
+      "expectedCalls": ["apply", "persist", "apply", "hide"]
+    },
+    {
+      "name": "compensation-and-hide-failure-is-unrecoverable",
+      "applyResults": [true, false],
+      "persistResult": false,
+      "hideResult": false,
+      "expectedOutcome": "unrecoverablePersist",
+      "expectedCalls": ["apply", "persist", "apply", "hide"]
+    },
+    {
+      "name": "target-failure-compensates-without-save",
+      "applyResults": [false, true],
+      "persistResult": true,
+      "hideResult": true,
+      "expectedOutcome": "recoveredApplyTarget",
+      "expectedCalls": ["apply", "apply"]
+    }
+  ],
+  "positionSemanticsCases": [
+    {
+      "name": "monitor-loss-keeps-committed-home",
+      "committedHomeMonitorId": "disconnected-secondary",
+      "recoveryMonitorId": "primary",
+      "expectedCommittedHomeMonitorId": "disconnected-secondary",
+      "persist": false
+    },
+    {
+      "name": "same-monitor-new-geometry-clamps-follow-position",
+      "monitorId": "primary",
+      "workWidthPhysical": 1280,
+      "workHeightPhysical": 720,
+      "scaleFactor": 1.5,
+      "petSizePhysical": 270,
+      "requested": { "xLogical": 1500.0, "yLogical": 900.0 },
+      "expected": { "xLogical": 673.3333333333334, "yLogical": 300.0 },
+      "persist": false
+    },
+    {
+      "name": "identical-footing-epoch-keeps-follow-offset",
+      "initialFootingId": "primary:desktop-work-area",
+      "nextFootingId": "primary:desktop-work-area",
+      "expectedOffsetActive": true
+    },
+    {
+      "name": "changed-footing-epoch-clears-follow-offset",
+      "initialFootingId": "primary:desktop-work-area",
+      "nextFootingId": "primary:foreground-window-top",
+      "expectedOffsetActive": false
     }
   ],
   "failureScenarios": [

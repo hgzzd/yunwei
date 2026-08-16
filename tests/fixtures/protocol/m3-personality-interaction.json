@@ -4,9 +4,7 @@
     { "name": "single-click", "observation": { "kind": "singleClick", "occurredAtMs": 1000 } },
     { "name": "repeated-click", "observation": { "kind": "repeatedClick", "occurredAtMs": 1300, "count": 3, "durationMs": 240 } },
     { "name": "hover", "observation": { "kind": "hover", "occurredAtMs": 2500, "durationMs": 1200 } },
-    { "name": "petting", "observation": { "kind": "petting", "occurredAtMs": 3400, "durationMs": 700, "pathLength": 123.5 } },
-    { "name": "drag-start", "observation": { "kind": "dragStarted", "occurredAtMs": 4000, "pointerXPhysical": 500, "pointerYPhysical": 300 } },
-    { "name": "drag-end", "observation": { "kind": "dragEnded", "occurredAtMs": 4800, "pointerXPhysical": 620, "pointerYPhysical": 360, "cancelled": false } }
+    { "name": "petting", "observation": { "kind": "petting", "occurredAtMs": 3400, "durationMs": 700, "pathLength": 123.5 } }
   ],
   "suppressedCases": [
     { "name": "manually-hidden", "manuallyHidden": true, "visibilityReason": null },

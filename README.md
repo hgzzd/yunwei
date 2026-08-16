@@ -4,6 +4,19 @@
 
 首版目标平台是 **Windows 10/11 x64**。应用没有账号、后端服务或遥测；行为、教程与用户偏好只写入本机应用数据目录。默认关闭声音和开机启动。
 
+## 当前快照状态
+
+这是一次可运行的开发快照，不是已经完成全部 Windows 发布验收的正式版。
+
+已在原生 Windows 确认：宠物可以拖动，设置项可以正常选择并生效。Rust 负责行为、位置、Windows 环境、互动反馈、气泡内容和设置的最终决策；前端只采样 Pointer Event、播放 Rust 下发的 v3 快照/计划并渲染独立气泡窗口。
+
+当前保留两个待后续定位和优化的问题：
+
+- 宠物偶尔会消失，触发条件尚未完全确认；全屏/前台窗口隐藏本身属于正常策略，但仍需区分正常隐藏与异常消失。
+- 点击后的动作和文字反馈偏少；现有冷却与低打扰策略有效，但互动密度和候选动作仍需重新评估。
+
+因此，本快照不能宣称已经通过两小时稳定性、睡眠恢复、双屏 DPI、完整 ambient 周期或正式发布验收。
+
 ## 技术栈总览
 
 | 层级 | 技术 | 本项目中的职责 |
@@ -45,36 +58,40 @@
 
 ### 运行时分工
 
-- **Rust 主进程**：`src-tauri/src/lib.rs` 维护单一运行时状态。约每 33 ms 更新可见宠物的行为和位置；隐藏时降低环境检查频率，但仍由 Rust 维护低频互动调度。它向两个前端窗口广播 `pet://motion-plan`、`pet://runtime-snapshot`、`pet://bubble-directive` 与教程气泡指令。
-- **行为与互动策略**：`src-tauri/src/behavior.rs` 独占行为、位置和落脚点；`src-tauri/src/speech.rs` 根据行为与 Windows 环境状态处理单击、连续点击、悬停、抚摸和拖拽事实，并统一执行权重、去重、分类冷却、12 秒全局冷却和 8–15 分钟 ambient 调度。
-- **窗口与屏幕适配**：宠物固定在当前显示器工作区底部，位置以“横向归一化坐标 + 显示器标识”保存。拖拽结束后会识别目标显示器、按该显示器 DPI 换算窗口尺寸并落底；显示器变更后自动回退到可用屏幕。
-- **全屏避让**：Windows 上通过 `user32` 检查前台窗口是否覆盖其显示器；全屏时临时隐藏宠物与气泡，退出全屏后恢复。非 Windows 目标该检测为安全降级，不参与判断。
-- **前端渲染**：`src/runtime.ts` 按窗口类型初始化宠物或气泡界面。`SpriteRenderer` 读取 JSON 图集清单，以 Canvas 绘制当前帧并根据朝向镜像；图片加载失败时绘制内置简化形象，避免白屏。
-- **浏览器调试模式**：`npm run dev` 可预览前端动画和输入处理。桥接层会检测是否处于 Tauri 环境；在普通浏览器中不调用原生命令，因此不会有托盘、移动窗口、持久化或系统开机启动能力。
+- **Rust 权威运行时**：`src-tauri/src/runtime_core.rs`、`behavior.rs` 和 `runtime_protocol.rs` 维护行为、位置、落脚点、可见性与带序号的 v3 完整快照。窗口移动、持久化和诊断分别通过 latest-wins、串行和有界通道执行，领域状态不依赖前端回退路径。
+- **活动与互动策略**：`liveness.rs` 负责克制的原地动作和自主走动时机；`speech.rs` 根据 M1 行为、M2 环境和输入事实执行分类、权重、去重、分类/全局冷却及低频 ambient。前端不能选择台词或自行触发随机说话。
+- **可靠 Pointer Session**：一次主指针按下到释放/取消形成单一会话。Rust 使用原生按键状态和拖拽阈值裁决点击或拖动，拖放以家园锚点事务提交；前端只上报局部坐标事实。
+- **窗口与屏幕适配**：固定位置模式围绕持久化“家园锚点”小范围活动，跟随落脚点模式使用当前 Windows 环境给出的临时落点。跨屏拖放、DPI、断屏和屏外恢复均由 Rust 决定。
+- **环境与可见性**：Windows 前台窗口、全屏、指定应用和仅桌面模式由 Rust 的环境策略解析。`pet` 与 `bubble` 始终是两个独立的小型透明窗口，不使用全屏透明覆盖层。
+- **严格表现层**：`src/runtime.ts` 只消费 `RuntimeSnapshotV3`、播放运动/原地动作并渲染 Canvas；气泡采用 prepare → show → presented/accepted 的确认链，旧 ID、旧序号、非法版本和超时关闭都安全忽略。
+- **按截止时间调度**：静止时不保持全局 33 ms 忙轮询或永久 `requestAnimationFrame`；运动、智能命中、环境观察和低频活动各自按需要唤醒。
+- **浏览器调试模式**：`npm run dev` 可预览前端渲染和输入归一化。普通浏览器没有 Rust 权威运行时，因此不能验证原生拖动、窗口策略、设置持久化或 Windows 环境行为。
 
 ## 功能清单
 
 ### 桌面体验
 
 - 透明、无边框、置顶且不出现在任务栏的宠物窗口；独立气泡窗口不会抢占焦点或阻挡鼠标。
-- 八种状态：发呆、散步、奔跑、坐下、睡觉、伸懒腰、摔跟头、拖动。
-- 左键点击互动；拖动可跨屏，松开后自动吸附到目标屏幕工作区底部；右键呼出上下文菜单。
+- 基础行为状态与专用原地动作分离；静止时只偶尔眨眼、呼吸、耳动、摆尾、伸懒腰或短睡，不靠整只宠物每秒缩放维持“生命感”。
+- 左键点击互动；拖动可跨屏，松开后在目标屏幕安全工作区内保存新的家园位置；右键呼出上下文菜单。
 - 支持键盘 `Enter`/空格触发点击、菜单键或 `Shift+F10` 打开菜单。
-- 随机动作、行走/奔跑折返、随机台词与两段本地 WAV 音效。
+- 围绕家园的小范围自主走动、低频分类台词与两段本地 WAV 音效；活动和表达统一受 Rust 冷却及环境抑制。
 - 检测前台全屏窗口时自动隐藏，避免遮挡游戏、演示或视频。
 
 ### 托盘与设置
 
-托盘菜单提供显示/隐藏、120/180/260 px 三档尺寸、声音、开机启动、重置位置和退出。设置保存在应用数据目录的 `settings.json`，字段包括版本、尺寸、声音、开机启动、显示器、横向位置和首次使用教程进度；写入时先生成临时文件再替换，降低中断写入风险。
+托盘菜单提供显示/隐藏、120/180/260 px 三档尺寸、声音、开机启动、重置位置和退出。设置保存在应用数据目录的 `settings.json`，包含版本、尺寸、命中模式、位置模式、家园锚点、节奏、说话频率、显示/隐藏规则和教程进度；写入时先生成临时文件再替换，降低中断写入风险。
 
 ## 项目结构
 
 ```text
 .
 ├── src/                         # TypeScript 前端与 Canvas 渲染
-│   ├── runtime.ts                # 两类窗口的交互编排与事件订阅
+│   ├── runtime.ts                # pet/bubble 严格表现入口
+│   ├── runtime-protocol.ts       # v3 快照、Pointer Session 与气泡协议解析
+│   ├── presentation-player-v3.ts # 权威计划与原地动作播放
+│   ├── pointer-session-controller.ts # 前端 Pointer 事实采样与有序上报
 │   ├── sprite-renderer.ts        # 图集加载、裁切与 Canvas 绘制
-│   ├── gesture.ts                # 点击/拖拽手势判定
 │   ├── pet-audio.ts              # 本地音效与节流
 │   └── *.test.ts                 # 前端纯逻辑 Vitest 测试
 ├── public/assets/
@@ -83,12 +100,17 @@
 ├── src-tauri/
 │   ├── src/lib.rs                # Tauri 生命周期、命令、窗口与运行循环
 │   ├── src/behavior.rs           # 行为状态机
+│   ├── src/runtime_core.rs        # 权威状态与纯效果边界
+│   ├── src/pointer_session.rs     # 点击/拖拽会话裁决
+│   ├── src/liveness.rs            # 生命迹象与自主活动调度
+│   ├── src/bubble_delivery.rs     # 独立气泡呈现确认状态机
 │   ├── src/model.rs              # 设置和事件载荷模型
 │   ├── src/settings.rs           # 本地 JSON 设置存储
 │   ├── src/platform.rs           # Windows 前台全屏检测
 │   ├── tauri.conf.json           # 双窗口、CSP、NSIS 与 WebView2 配置
 │   └── capabilities/             # Tauri 权限范围
 ├── scripts/                      # 配置与资源校验脚本
+├── docs/adr/                     # Rust 权威、Pointer Session、气泡等架构决策
 ├── tools/                        # 图集、图标、音效处理辅助脚本
 └── tasks/                        # 实施清单与复盘记录
 ```
@@ -135,6 +157,8 @@ npm run check
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
+当前快照最近一次自动验证结果：Windows 原生 `npm run check` 为 24 个测试文件、117 个用例通过；Rust 为 190 个测试通过。自动测试不能代替下文的 Windows 视觉、手感与长时间稳定性验收。
+
 ### Windows 安装包
 
 在原生 Windows PowerShell 执行：
@@ -157,7 +181,7 @@ src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\
 
 ## 资源约定
 
-`public/assets/sprites/manifest.json` 是图集的唯一运行时描述。每个状态必须声明帧索引、`fps` 和是否循环；当前统一按 `256 × 256` 单帧、`12 fps` 播放。`npm run assets:check` 会验证：
+`public/assets/sprites/manifest.json` 是图集的唯一运行时描述。每个状态必须声明帧索引、`fps` 和是否循环；移动动作、静止帧与一次性原地动作分别使用适合自身节奏的帧率，单帧尺寸为 `256 × 256`。`npm run assets:check` 会验证：
 
 - `idle`、`walking`、`running`、`sitting`、`sleeping`、`stretching`、`tumbling`、`dragged` 八种状态齐全；
 - 图集引用存在、文件为带 Alpha 通道的 PNG，且尺寸可被 256 整除；

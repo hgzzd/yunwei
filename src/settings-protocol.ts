@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION } from "./pet-model";
 
-export const SETTINGS_SCHEMA_VERSION = 3 as const;
+export const SETTINGS_SCHEMA_VERSION = 4 as const;
 
 export const PET_SCALES = ["small", "medium", "large"] as const;
 export const HIT_TEST_MODES = ["smart", "clickThrough"] as const;
@@ -9,6 +9,7 @@ export const RHYTHM_PRESETS = ["calm", "default", "lively"] as const;
 export const SPEECH_FREQUENCIES = ["quiet", "default", "reduced"] as const;
 export const SETTINGS_DISPLAY_MODES = ["aboveNormalWindows", "desktopOnly"] as const;
 export const FOOTING_PREFERENCES = ["desktopWorkArea", "foregroundWindowTop"] as const;
+export const ANCHOR_REFERENCES = ["spriteBottomCenter"] as const;
 export const RECOVERY_KINDS = ["clean", "migrated", "recoveredCorrupt", "recoveredInvalid", "writeFailed"] as const;
 export const SETTINGS_ERROR_CODES = [
   "invalidPatch",
@@ -26,13 +27,15 @@ export type RhythmPreset = (typeof RHYTHM_PRESETS)[number];
 export type SpeechFrequency = (typeof SPEECH_FREQUENCIES)[number];
 export type SettingsDisplayMode = (typeof SETTINGS_DISPLAY_MODES)[number];
 export type FootingPreference = (typeof FOOTING_PREFERENCES)[number];
+export type AnchorReference = (typeof ANCHOR_REFERENCES)[number];
 export type RecoveryKind = (typeof RECOVERY_KINDS)[number];
 export type SettingsErrorCode = (typeof SETTINGS_ERROR_CODES)[number];
 
-export interface SafePosition {
+export interface HomeAnchor {
   monitorId: string | null;
-  normalizedX: number;
-  normalizedY: number;
+  normalizedAnchorX: number;
+  normalizedAnchorY: number;
+  reference: AnchorReference;
   footingPreference: FootingPreference;
   lastKnownGoodAtMs: number;
 }
@@ -42,13 +45,13 @@ export interface HideRuleSetting {
 }
 
 export interface ProductSettings {
-  schemaVersion: 3;
+  schemaVersion: 4;
   scale: PetScaleSetting;
   soundEnabled: boolean;
   autostartEnabled: boolean;
   hitTestMode: HitTestMode;
   positionMode: PositionMode;
-  safePosition: SafePosition;
+  homeAnchor: HomeAnchor;
   rhythmPreset: RhythmPreset;
   speechFrequency: SpeechFrequency;
   displayMode: SettingsDisplayMode;
@@ -94,7 +97,7 @@ export interface SettingsPatch {
   displayMode?: SettingsDisplayMode;
   hideRules?: HideRuleSetting[];
   monitorId?: string | null;
-  normalizedX?: number;
+  normalizedAnchorX?: number;
 }
 
 export interface SettingsRequest {
@@ -172,7 +175,7 @@ export function parseSettingsPatch(value: unknown): SettingsPatch | null {
     "displayMode",
     "hideRules",
     "monitorId",
-    "normalizedX",
+    "normalizedAnchorX",
   ])) return null;
   if (Object.keys(value).length === 0) return null;
   if (value.scale !== undefined && !isEnum(value.scale, PET_SCALES)) return null;
@@ -184,8 +187,8 @@ export function parseSettingsPatch(value: unknown): SettingsPatch | null {
   if (value.speechFrequency !== undefined && !isEnum(value.speechFrequency, SPEECH_FREQUENCIES)) return null;
   if (value.displayMode !== undefined && !isEnum(value.displayMode, SETTINGS_DISPLAY_MODES)) return null;
   if (value.monitorId !== undefined && value.monitorId !== null && !isSafeText(value.monitorId, 256)) return null;
-  if (value.normalizedX !== undefined && (typeof value.normalizedX !== "number"
-    || !Number.isFinite(value.normalizedX) || value.normalizedX < 0 || value.normalizedX > 1)) return null;
+  if (value.normalizedAnchorX !== undefined && (typeof value.normalizedAnchorX !== "number"
+    || !Number.isFinite(value.normalizedAnchorX) || value.normalizedAnchorX < 0 || value.normalizedAnchorX > 1)) return null;
   let hideRules: HideRuleSetting[] | undefined;
   if (value.hideRules !== undefined) {
     const parsedHideRules = parseHideRules(value.hideRules);
@@ -203,7 +206,7 @@ export function parseSettingsPatch(value: unknown): SettingsPatch | null {
     ...(value.displayMode === undefined ? {} : { displayMode: value.displayMode }),
     ...(hideRules === undefined ? {} : { hideRules }),
     ...(value.monitorId === undefined ? {} : { monitorId: value.monitorId }),
-    ...(value.normalizedX === undefined ? {} : { normalizedX: value.normalizedX }),
+    ...(value.normalizedAnchorX === undefined ? {} : { normalizedAnchorX: value.normalizedAnchorX }),
   };
 }
 
@@ -239,7 +242,7 @@ function parseProductSettings(value: unknown): ProductSettings | null {
     "autostartEnabled",
     "hitTestMode",
     "positionMode",
-    "safePosition",
+    "homeAnchor",
     "rhythmPreset",
     "speechFrequency",
     "displayMode",
@@ -258,9 +261,9 @@ function parseProductSettings(value: unknown): ProductSettings | null {
     || !Number.isSafeInteger(value.tutorialStep)
     || (value.tutorialStep as number) < 0
     || (value.tutorialStep as number) > 3) return null;
-  const safePosition = parseSafePosition(value.safePosition);
+  const homeAnchor = parseHomeAnchor(value.homeAnchor);
   const hideRules = parseHideRules(value.hideRules);
-  if (!safePosition || !hideRules) return null;
+  if (!homeAnchor || !hideRules) return null;
   return {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     scale: value.scale,
@@ -268,7 +271,7 @@ function parseProductSettings(value: unknown): ProductSettings | null {
     autostartEnabled: value.autostartEnabled,
     hitTestMode: value.hitTestMode,
     positionMode: value.positionMode,
-    safePosition,
+    homeAnchor,
     rhythmPreset: value.rhythmPreset,
     speechFrequency: value.speechFrequency,
     displayMode: value.displayMode,
@@ -277,29 +280,32 @@ function parseProductSettings(value: unknown): ProductSettings | null {
   };
 }
 
-function parseSafePosition(value: unknown): SafePosition | null {
+function parseHomeAnchor(value: unknown): HomeAnchor | null {
   if (!isRecord(value) || !hasOnlyKeys(value, [
     "monitorId",
-    "normalizedX",
-    "normalizedY",
+    "normalizedAnchorX",
+    "normalizedAnchorY",
+    "reference",
     "footingPreference",
     "lastKnownGoodAtMs",
   ])) return null;
   if ((value.monitorId !== null && !isSafeText(value.monitorId, 256))
-    || typeof value.normalizedX !== "number"
-    || !Number.isFinite(value.normalizedX)
-    || value.normalizedX < 0
-    || value.normalizedX > 1
-    || typeof value.normalizedY !== "number"
-    || !Number.isFinite(value.normalizedY)
-    || value.normalizedY < 0
-    || value.normalizedY > 1
+    || typeof value.normalizedAnchorX !== "number"
+    || !Number.isFinite(value.normalizedAnchorX)
+    || value.normalizedAnchorX < 0
+    || value.normalizedAnchorX > 1
+    || typeof value.normalizedAnchorY !== "number"
+    || !Number.isFinite(value.normalizedAnchorY)
+    || value.normalizedAnchorY < 0
+    || value.normalizedAnchorY > 1
+    || !isEnum(value.reference, ANCHOR_REFERENCES)
     || !isEnum(value.footingPreference, FOOTING_PREFERENCES)
     || !nonNegativeSafeInteger(value.lastKnownGoodAtMs)) return null;
   return {
     monitorId: value.monitorId,
-    normalizedX: value.normalizedX,
-    normalizedY: value.normalizedY,
+    normalizedAnchorX: value.normalizedAnchorX,
+    normalizedAnchorY: value.normalizedAnchorY,
+    reference: value.reference,
     footingPreference: value.footingPreference,
     lastKnownGoodAtMs: value.lastKnownGoodAtMs,
   };

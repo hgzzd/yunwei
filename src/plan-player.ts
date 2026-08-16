@@ -48,6 +48,12 @@ export class PlanPlayer {
       position: positionAt(this.plan, elapsed),
     };
   }
+
+  needsAnimation(nowMs: number): boolean {
+    const sample = this.sample(nowMs);
+    if (!sample || !this.plan || nowMs >= this.plan.startedAtMs + this.plan.durationMs) return false;
+    return sample.phase !== "idleLoop" && sample.phase !== "dragVisual";
+  }
 }
 
 function positionAt(plan: MotionPlan, elapsed: number): WorldPoint {

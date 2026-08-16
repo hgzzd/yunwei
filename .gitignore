@@ -47,3 +47,6 @@ src-tauri/gen/
 
 # Cache
 .cache/
+
+# Local root-level test and smoke evidence
+/target/

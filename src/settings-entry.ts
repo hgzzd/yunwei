@@ -160,7 +160,7 @@ function render(): void {
   hideRules.value = view.settings.hideRules.map(({ appId }) => appId).join("\n");
   autostart.checked = view.settings.autostartEnabled;
   sound.checked = view.settings.soundEnabled;
-  positionStatus.textContent = view.settings.safePosition.monitorId === null
+  positionStatus.textContent = view.settings.homeAnchor.monitorId === null
     ? "位置恢复：自动选择可用显示器"
     : "位置恢复：已保存可用显示器上的安全位置";
 

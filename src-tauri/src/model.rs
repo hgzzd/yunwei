@@ -1,7 +1,7 @@
 use crate::environment::{DisplayMode, VisibilityReason};
 use serde::{Deserialize, Serialize};
 
-pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 4;
 pub const PROTOCOL_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +214,55 @@ impl MotionPlan {
         }
         Ok(())
     }
+
+    pub fn position_at(&self, now_ms: u64) -> WorldPoint {
+        let elapsed = now_ms
+            .saturating_sub(self.started_at_ms)
+            .min(self.duration_ms);
+        sample_motion_position(
+            &self.from,
+            &self.to,
+            self.arc.as_ref(),
+            self.duration_ms,
+            elapsed,
+        )
+    }
+}
+
+pub(crate) fn sample_motion_position(
+    from: &WorldPoint,
+    to: &WorldPoint,
+    arc: Option<&MotionArc>,
+    duration_ms: u64,
+    elapsed_ms: u64,
+) -> WorldPoint {
+    let elapsed = elapsed_ms.min(duration_ms);
+    if let Some(arc) = arc {
+        if elapsed <= arc.start_offset_ms {
+            return from.clone();
+        }
+        if elapsed >= arc.end_offset_ms {
+            return to.clone();
+        }
+        let t = (elapsed - arc.start_offset_ms) as f64
+            / (arc.end_offset_ms - arc.start_offset_ms) as f64;
+        let inverse = 1.0 - t;
+        return WorldPoint::new(
+            from.monitor_id.clone(),
+            inverse * inverse * from.x_logical
+                + 2.0 * inverse * t * arc.apex.x_logical
+                + t * t * to.x_logical,
+            inverse * inverse * from.y_logical
+                + 2.0 * inverse * t * arc.apex.y_logical
+                + t * t * to.y_logical,
+        );
+    }
+    let progress = elapsed as f64 / duration_ms as f64;
+    WorldPoint::new(
+        from.monitor_id.clone(),
+        from.x_logical + (to.x_logical - from.x_logical) * progress,
+        from.y_logical + (to.y_logical - from.y_logical) * progress,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -279,22 +328,6 @@ pub enum InputObservation {
         duration_ms: u64,
         path_length: f64,
     },
-    DragStarted {
-        occurred_at_ms: u64,
-        pointer_x_physical: f64,
-        pointer_y_physical: f64,
-    },
-    DragMoved {
-        occurred_at_ms: u64,
-        pointer_x_physical: f64,
-        pointer_y_physical: f64,
-    },
-    DragEnded {
-        occurred_at_ms: u64,
-        pointer_x_physical: f64,
-        pointer_y_physical: f64,
-        cancelled: bool,
-    },
 }
 
 impl InputObservation {
@@ -310,21 +343,6 @@ impl InputObservation {
                 path_length,
                 ..
             } if *duration_ms > 0 && path_length.is_finite() && *path_length > 0.0 => Ok(()),
-            Self::DragStarted {
-                pointer_x_physical,
-                pointer_y_physical,
-                ..
-            }
-            | Self::DragMoved {
-                pointer_x_physical,
-                pointer_y_physical,
-                ..
-            }
-            | Self::DragEnded {
-                pointer_x_physical,
-                pointer_y_physical,
-                ..
-            } if pointer_x_physical.is_finite() && pointer_y_physical.is_finite() => Ok(()),
             _ => Err("input observation fields are invalid"),
         }
     }
@@ -383,24 +401,40 @@ pub enum SpeechFrequency {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct SafePosition {
+pub struct HomeAnchor {
     pub monitor_id: Option<String>,
-    pub normalized_x: f64,
-    pub normalized_y: f64,
+    pub normalized_anchor_x: f64,
+    pub normalized_anchor_y: f64,
+    pub reference: AnchorReference,
     pub footing_preference: FootingSource,
     pub last_known_good_at_ms: u64,
 }
 
-impl Default for SafePosition {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AnchorReference {
+    #[default]
+    SpriteBottomCenter,
+}
+
+impl Default for HomeAnchor {
     fn default() -> Self {
         Self {
             monitor_id: None,
-            normalized_x: 0.86,
-            normalized_y: 1.0,
+            normalized_anchor_x: 0.86,
+            normalized_anchor_y: 1.0,
+            reference: AnchorReference::SpriteBottomCenter,
             footing_preference: FootingSource::DesktopWorkArea,
             last_known_good_at_ms: 0,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LegacyWindowPosition {
+    pub monitor_id: Option<String>,
+    pub normalized_x: f64,
+    pub normalized_y: f64,
 }
 
 impl PetScale {
@@ -422,7 +456,11 @@ pub struct PetSettings {
     pub autostart_enabled: bool,
     pub hit_test_mode: HitTestMode,
     pub position_mode: PositionMode,
-    pub safe_position: SafePosition,
+    pub home_anchor: HomeAnchor,
+    #[serde(skip)]
+    pub(crate) legacy_window_position: Option<LegacyWindowPosition>,
+    #[serde(skip)]
+    pub(crate) future_schema_version: Option<u32>,
     pub rhythm_preset: RhythmPreset,
     pub speech_frequency: SpeechFrequency,
     pub display_mode: DisplayMode,
@@ -439,7 +477,9 @@ impl Default for PetSettings {
             autostart_enabled: false,
             hit_test_mode: HitTestMode::Smart,
             position_mode: PositionMode::Fixed,
-            safe_position: SafePosition::default(),
+            home_anchor: HomeAnchor::default(),
+            legacy_window_position: None,
+            future_schema_version: None,
             rhythm_preset: RhythmPreset::Default,
             speech_frequency: SpeechFrequency::Default,
             display_mode: DisplayMode::AboveNormalWindows,
@@ -452,16 +492,16 @@ impl Default for PetSettings {
 impl PetSettings {
     pub fn normalize(&mut self) {
         self.schema_version = SETTINGS_SCHEMA_VERSION;
-        if !self.safe_position.normalized_x.is_finite() {
-            self.safe_position.normalized_x = SafePosition::default().normalized_x;
+        if !self.home_anchor.normalized_anchor_x.is_finite() {
+            self.home_anchor.normalized_anchor_x = HomeAnchor::default().normalized_anchor_x;
         }
-        self.safe_position.normalized_x = self.safe_position.normalized_x.clamp(0.0, 1.0);
-        if !self.safe_position.normalized_y.is_finite() {
-            self.safe_position.normalized_y = SafePosition::default().normalized_y;
+        self.home_anchor.normalized_anchor_x = self.home_anchor.normalized_anchor_x.clamp(0.0, 1.0);
+        if !self.home_anchor.normalized_anchor_y.is_finite() {
+            self.home_anchor.normalized_anchor_y = HomeAnchor::default().normalized_anchor_y;
         }
-        self.safe_position.normalized_y = self.safe_position.normalized_y.clamp(0.0, 1.0);
+        self.home_anchor.normalized_anchor_y = self.home_anchor.normalized_anchor_y.clamp(0.0, 1.0);
         self.tutorial_step = self.tutorial_step.min(3);
-        self.safe_position.monitor_id = self.safe_position.monitor_id.take().and_then(|id| {
+        self.home_anchor.monitor_id = self.home_anchor.monitor_id.take().and_then(|id| {
             let trimmed = id.trim();
             (!trimmed.is_empty() && trimmed.len() <= 256).then(|| trimmed.to_owned())
         });
@@ -488,6 +528,8 @@ impl PetSettings {
             .and_then(|value| u32::try_from(value).ok())
             .unwrap_or_default();
         let migrated_legacy = schema_version < SETTINGS_SCHEMA_VERSION;
+        let future_schema_version =
+            (schema_version > SETTINGS_SCHEMA_VERSION).then_some(schema_version);
         let mut invalid = object
             .get("schemaVersion")
             .is_some_and(|_| schema_version != SETTINGS_SCHEMA_VERSION);
@@ -510,25 +552,50 @@ impl PetSettings {
             }
         }
 
-        let safe_position = if schema_version < 2 {
-            SafePosition {
-                monitor_id: parsed(object, "monitorId", None, &mut invalid),
-                normalized_x: parsed(
-                    object,
-                    "normalizedX",
-                    defaults.safe_position.normalized_x,
-                    &mut invalid,
-                ),
-                ..SafePosition::default()
-            }
+        let legacy_window_position = if schema_version < 4 {
+            let (monitor_id, normalized_x, normalized_y) = if schema_version < 2 {
+                (
+                    parsed(object, "monitorId", None, &mut invalid),
+                    parsed(
+                        object,
+                        "normalizedX",
+                        defaults.home_anchor.normalized_anchor_x,
+                        &mut invalid,
+                    ),
+                    1.0,
+                )
+            } else {
+                let legacy: serde_json::Value =
+                    parsed(object, "safePosition", serde_json::json!({}), &mut invalid);
+                (
+                    legacy
+                        .get("monitorId")
+                        .and_then(|value| serde_json::from_value(value.clone()).ok())
+                        .flatten(),
+                    legacy
+                        .get("normalizedX")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(defaults.home_anchor.normalized_anchor_x),
+                    legacy
+                        .get("normalizedY")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(1.0),
+                )
+            };
+            Some(LegacyWindowPosition {
+                monitor_id,
+                normalized_x,
+                normalized_y,
+            })
         } else {
-            parsed(
-                object,
-                "safePosition",
-                defaults.safe_position.clone(),
-                &mut invalid,
-            )
+            None
         };
+        let home_anchor = parsed(
+            object,
+            "homeAnchor",
+            defaults.home_anchor.clone(),
+            &mut invalid,
+        );
 
         let mut settings = Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
@@ -542,7 +609,9 @@ impl PetSettings {
             ),
             hit_test_mode: parsed(object, "hitTestMode", defaults.hit_test_mode, &mut invalid),
             position_mode: parsed(object, "positionMode", defaults.position_mode, &mut invalid),
-            safe_position,
+            home_anchor,
+            legacy_window_position,
+            future_schema_version,
             rhythm_preset: parsed(object, "rhythmPreset", defaults.rhythm_preset, &mut invalid),
             speech_frequency: parsed(
                 object,
@@ -587,7 +656,7 @@ pub struct SettingsPatch {
     pub display_mode: Option<DisplayMode>,
     pub hide_rules: Option<Vec<crate::environment::HideRule>>,
     pub monitor_id: Option<Option<String>>,
-    pub normalized_x: Option<f64>,
+    pub normalized_anchor_x: Option<f64>,
 }
 
 impl SettingsPatch {
@@ -620,10 +689,10 @@ impl SettingsPatch {
             settings.hide_rules = value;
         }
         if let Some(value) = self.monitor_id {
-            settings.safe_position.monitor_id = value;
+            settings.home_anchor.monitor_id = value;
         }
-        if let Some(value) = self.normalized_x {
-            settings.safe_position.normalized_x = value;
+        if let Some(value) = self.normalized_anchor_x {
+            settings.home_anchor.normalized_anchor_x = value;
         }
         settings.normalize();
     }
@@ -948,30 +1017,35 @@ mod tests {
     fn settings_are_normalized_after_a_patch() {
         let mut settings = PetSettings::default();
         SettingsPatch {
-            normalized_x: Some(9.0),
+            normalized_anchor_x: Some(9.0),
             monitor_id: Some(Some("  ".into())),
             ..Default::default()
         }
         .apply(&mut settings);
 
-        assert_eq!(settings.safe_position.normalized_x, 1.0);
+        assert_eq!(settings.home_anchor.normalized_anchor_x, 1.0);
         assert_eq!(settings.tutorial_step, 0);
-        assert_eq!(settings.safe_position.monitor_id, None);
+        assert_eq!(settings.home_anchor.monitor_id, None);
     }
 
     #[test]
-    fn m4_settings_v3_defaults_have_one_canonical_safe_position() {
+    fn settings_v4_defaults_have_one_bottom_center_home_anchor() {
         let settings = PetSettings::default();
         let value = serde_json::to_value(&settings).unwrap();
 
-        assert_eq!(settings.schema_version, 3);
+        assert_eq!(settings.schema_version, 4);
         assert_eq!(settings.hit_test_mode, HitTestMode::Smart);
         assert_eq!(settings.position_mode, PositionMode::Fixed);
         assert_eq!(settings.rhythm_preset, RhythmPreset::Default);
         assert_eq!(settings.speech_frequency, SpeechFrequency::Default);
-        assert_eq!(settings.safe_position.normalized_x, 0.86);
-        assert_eq!(settings.safe_position.normalized_y, 1.0);
-        assert!(value.get("safePosition").is_some());
+        assert_eq!(settings.home_anchor.normalized_anchor_x, 0.86);
+        assert_eq!(settings.home_anchor.normalized_anchor_y, 1.0);
+        assert_eq!(
+            settings.home_anchor.reference,
+            AnchorReference::SpriteBottomCenter
+        );
+        assert!(value.get("homeAnchor").is_some());
+        assert!(value.get("safePosition").is_none());
         assert!(value.get("monitorId").is_none());
         assert!(value.get("normalizedX").is_none());
     }
@@ -985,7 +1059,7 @@ mod tests {
             rhythm_preset: Some(RhythmPreset::Calm),
             speech_frequency: Some(SpeechFrequency::Quiet),
             monitor_id: Some(Some("  ".into())),
-            normalized_x: Some(9.0),
+            normalized_anchor_x: Some(9.0),
             ..Default::default()
         }
         .apply(&mut settings);
@@ -994,8 +1068,8 @@ mod tests {
         assert_eq!(settings.position_mode, PositionMode::Fixed);
         assert_eq!(settings.rhythm_preset, RhythmPreset::Calm);
         assert_eq!(settings.speech_frequency, SpeechFrequency::Quiet);
-        assert_eq!(settings.safe_position.monitor_id, None);
-        assert_eq!(settings.safe_position.normalized_x, 1.0);
+        assert_eq!(settings.home_anchor.monitor_id, None);
+        assert_eq!(settings.home_anchor.normalized_anchor_x, 1.0);
     }
 
     #[test]

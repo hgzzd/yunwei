@@ -1,0 +1,185 @@
+{
+  "protocolVersion": 3,
+  "motion": {
+    "walkingMidpoint": {
+      "plan": {
+        "protocolVersion": 3,
+        "sequence": 7,
+        "id": 4,
+        "kind": "walk",
+        "durationMs": 1000,
+        "elapsedAtDispatchMs": 0,
+        "from": { "monitorId": "primary", "xLogical": 100, "yLogical": 400 },
+        "to": { "monitorId": "primary", "xLogical": 200, "yLogical": 400 },
+        "arc": null,
+        "facing": "right",
+        "phaseSchedule": [
+          { "phase": "walkCycle", "startOffsetMs": 0, "durationMs": 1000 }
+        ]
+      },
+      "atElapsedMs": 500,
+      "expectedPosition": { "monitorId": "primary", "xLogical": 150, "yLogical": 400 }
+    }
+  },
+  "pointerSession": {
+    "open": {
+      "protocolVersion": 3,
+      "sequence": 1,
+      "sessionId": 41,
+      "pointerId": 7,
+      "clientOccurredAtMs": 120
+    },
+    "ack": {
+      "protocolVersion": 3,
+      "sequence": 2,
+      "sessionId": 41,
+      "accepted": true,
+      "sessionEpoch": 9,
+      "dragThresholdXLogical": 4,
+      "dragThresholdYLogical": 4,
+      "outcome": "accepted"
+    },
+    "observation": {
+      "protocolVersion": 3,
+      "sequence": 3,
+      "kind": "singleClick",
+      "sessionId": 41,
+      "pointerId": 7,
+      "sessionSequence": 1,
+      "metrics": null
+    },
+    "close": {
+      "protocolVersion": 3,
+      "sequence": 4,
+      "sessionId": 41,
+      "pointerId": 7,
+      "reason": "released"
+    },
+    "ended": {
+      "protocolVersion": 3,
+      "sequence": 9,
+      "sessionId": 41,
+      "pointerId": 7,
+      "sessionEpoch": 9,
+      "outcome": "released"
+    },
+    "adversarialCases": [
+      { "name": "quick-release-before-ack", "pointerId": 7, "down": [10, 10, 100], "up": [11, 11, 120], "ackEpoch": 9, "expectedCloseReason": "released", "expectedDragging": false },
+      { "name": "stale-ended-epoch", "sessionId": 41, "pointerId": 7, "activeEpoch": 9, "endedEpoch": 8, "expectedActive": true },
+      { "name": "lost-capture-native-release", "sessionId": 41, "pointerId": 7, "lostCapture": true, "nativeButton": "released", "expectedDirective": "finishDrag" },
+      { "name": "stale-hit-test-generation", "requestGeneration": 8, "activeGeneration": 9, "nativePressed": false, "requestedClickThrough": true, "expectedExecution": "stale" },
+      { "name": "cross-monitor-dpi", "cursor": [2100, 600], "fromScale": 1, "toScale": 1.5, "logicalPetSize": 180, "originPhysicalSize": 180, "targetPhysicalSize": 270, "targetTopLeft": [1980, 500], "expectedMonitorId": "secondary", "expectedAnchor": { "normalizedAnchorX": 0.1015625, "normalizedAnchorY": 0.7129629629629629 } },
+      { "name": "latest-drag-target", "targets": [140, 160, 180], "expectedAppliedIndex": 2 },
+      { "name": "terminal-window-failure", "oldPosition": [100, 400], "provisionalPosition": [180, 410], "targetResult": "failed", "compensationResult": "applied", "hideResult": "notAttempted", "expectedOutcome": "recovered", "expectedPersist": false, "expectedPosition": [100, 400], "expectedHiddenClaim": false },
+      { "name": "terminal-compensation-failure", "oldPosition": [100, 400], "provisionalPosition": [180, 410], "targetResult": "failed", "compensationResult": "failed", "hideResult": "applied", "expectedOutcome": "hidden", "expectedPersist": false, "expectedPosition": [100, 400], "expectedHiddenClaim": true },
+      { "name": "terminal-hide-failure", "oldPosition": [100, 400], "provisionalPosition": [180, 410], "targetResult": "failed", "compensationResult": "failed", "hideResult": "failed", "expectedOutcome": "unrecoverable", "expectedPersist": false, "expectedPosition": [100, 400], "expectedHiddenClaim": false }
+    ]
+  },
+  "inPlaceAction": {
+    "directive": {
+      "protocolVersion": 3,
+      "sequence": 12,
+      "id": 71,
+      "visibleSessionEpoch": 5,
+      "action": "blink",
+      "source": "liveness",
+      "playback": "oneShot",
+      "maxDurationMs": 900
+    },
+    "observation": {
+      "protocolVersion": 3,
+      "sequence": 13,
+      "directiveId": 71,
+      "result": "completed"
+    }
+  },
+  "bubble": {
+    "directive": {
+      "protocolVersion": 3,
+      "sequence": 20,
+      "id": 81,
+      "visibleSessionEpoch": 5,
+      "source": "interaction",
+      "priority": 2,
+      "category": "click",
+      "text": "收到，别戳穿屏幕。",
+      "anchor": "abovePet",
+      "deliveryTimeoutMs": 500,
+      "durationMs": 3200,
+      "replacement": "replaceCurrent"
+    },
+    "rendererReady": {
+      "protocolVersion": 3,
+      "sequence": 21,
+      "rendererEpoch": 4,
+      "windowKind": "bubble"
+    },
+    "rendererReadyAck": {
+      "protocolVersion": 3,
+      "sequence": 22,
+      "rendererEpoch": 4,
+      "accepted": true,
+      "outcome": "accepted"
+    },
+    "prepared": { "protocolVersion": 3, "sequence": 23, "id": 81, "rendererEpoch": 4 },
+    "commit": { "protocolVersion": 3, "sequence": 24, "id": 81, "rendererEpoch": 4 },
+    "presented": { "protocolVersion": 3, "sequence": 25, "id": 81, "rendererEpoch": 4 },
+    "presentationAccepted": {
+      "protocolVersion": 3,
+      "sequence": 26,
+      "id": 81,
+      "rendererEpoch": 4,
+      "durationMs": 3200
+    },
+    "elapsed": { "protocolVersion": 3, "sequence": 27, "id": 81 }
+  },
+  "snapshot": {
+    "protocolVersion": 3,
+    "sequence": 30,
+    "visibleSessionEpoch": 5,
+    "visibility": "visible",
+    "behavior": "idle",
+    "appliedPosition": { "monitorId": "primary", "xLogical": 150, "yLogical": 400 },
+    "footing": {
+      "id": "desktop-primary",
+      "monitorId": "primary",
+      "topYLogical": 400,
+      "minXLogical": 0,
+      "maxXLogical": 1600,
+      "source": "desktopWorkArea"
+    },
+    "homeAnchor": {
+      "monitorId": "primary",
+      "normalizedAnchorX": 0.86,
+      "normalizedAnchorY": 1,
+      "reference": "spriteBottomCenter",
+      "footingPreference": "desktopWorkArea",
+      "lastKnownGoodAtMs": 1000
+    },
+    "provisionalDrop": null,
+    "activeMotionPlan": null,
+    "activeInPlaceAction": null,
+    "activeInPlaceActionRemainingMs": null,
+    "bubbleRuntimeState": {
+      "stage": "presented",
+      "directive": {
+        "protocolVersion": 3,
+        "sequence": 20,
+        "id": 81,
+        "visibleSessionEpoch": 5,
+        "source": "interaction",
+        "priority": 2,
+        "category": "click",
+        "text": "收到，别戳穿屏幕。",
+        "anchor": "abovePet",
+        "deliveryTimeoutMs": 500,
+        "durationMs": 3200,
+        "replacement": "replaceCurrent"
+      },
+      "rendererEpoch": 4,
+      "deliveryRemainingMs": null,
+      "visibleRemainingMs": 2600
+    },
+    "pointerPresentation": null
+  }
+}

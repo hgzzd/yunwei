@@ -11,6 +11,20 @@ const pointer = (
 ): RawPointerFact => ({ kind, occurredAtMs, pointerId, screenX: x, screenY: y, buttons });
 
 describe("InputObservationSampler", () => {
+  it("preserves repeat aggregation for clicks already resolved by a pointer session", () => {
+    const sampler = new InputObservationSampler();
+    sampler.observe({ kind: "visibilityChanged", occurredAtMs: 0, visible: true });
+
+    expect(sampler.observe({
+      kind: "resolvedClick", occurredAtMs: 30, pointerId: 1, xLogical: 20, yLogical: 30,
+    })).toEqual([]);
+    expect(sampler.observe({
+      kind: "resolvedClick", occurredAtMs: 220, pointerId: 1, xLogical: 28, yLogical: 34,
+    })).toEqual([
+      { kind: "repeatedClick", occurredAtMs: 220, count: 2, durationMs: 190 },
+    ]);
+  });
+
   it("emits one delayed single click after the repeat window closes", () => {
     const sampler = new InputObservationSampler();
 
@@ -110,35 +124,13 @@ describe("InputObservationSampler", () => {
     ]);
   });
 
-  it("reports one drag start, coalesced moves, and a non-cancelled end", () => {
+  it("never emits legacy unscoped drag observations", () => {
     const sampler = new InputObservationSampler();
     sampler.observe({ kind: "visibilityChanged", occurredAtMs: 0, visible: true });
 
     sampler.observe(pointer("pointerDown", 10, 100, 200, 7, 1));
-    expect(sampler.observe(pointer("pointerMove", 20, 105, 200, 7, 1))).toEqual([]);
-    expect(sampler.observe(pointer("pointerMove", 30, 106, 200, 7, 1))).toEqual([
-      { kind: "dragStarted", occurredAtMs: 10, pointerXPhysical: 100, pointerYPhysical: 200 },
-    ]);
-    expect(sampler.observe(pointer("pointerMove", 40, 120, 215, 7, 1))).toEqual([]);
-    expect(sampler.observe(pointer("pointerMove", 45, 125, 218, 8, 1))).toEqual([]);
-    expect(sampler.flushDragMove()).toEqual([
-      { kind: "dragMoved", occurredAtMs: 40, pointerXPhysical: 120, pointerYPhysical: 215 },
-    ]);
-    expect(sampler.observe(pointer("pointerUp", 60, 130, 220, 7))).toEqual([
-      { kind: "dragEnded", occurredAtMs: 60, pointerXPhysical: 130, pointerYPhysical: 220, cancelled: false },
-    ]);
-    expect(sampler.flushDragMove()).toEqual([]);
-  });
-
-  it("keeps the threshold-crossing move for the first animation frame", () => {
-    const sampler = new InputObservationSampler();
-    sampler.observe({ kind: "visibilityChanged", occurredAtMs: 0, visible: true });
-    sampler.observe(pointer("pointerDown", 10, 100, 200, 7, 1));
-    sampler.observe(pointer("pointerMove", 30, 107, 200, 7, 1));
-
-    expect(sampler.flushDragMove()).toEqual([
-      { kind: "dragMoved", occurredAtMs: 30, pointerXPhysical: 107, pointerYPhysical: 200 },
-    ]);
+    expect(sampler.observe(pointer("pointerMove", 40, 140, 215, 7, 1))).toEqual([]);
+    expect(sampler.observe(pointer("pointerUp", 60, 140, 215, 7))).toEqual([]);
   });
 
   it("ignores other pointers and marks pointer cancellation without inventing clicks", () => {
@@ -148,31 +140,12 @@ describe("InputObservationSampler", () => {
     expect(sampler.observe(pointer("pointerDown", 15, 50, 50, 2, 1))).toEqual([]);
     expect(sampler.observe(pointer("pointerMove", 20, 30, 30, 2, 1))).toEqual([]);
     expect(sampler.observe(pointer("pointerCancel", 25, 10, 10, 2))).toEqual([]);
-    expect(sampler.observe(pointer("pointerMove", 30, 20, 10, 1, 1))).toEqual([
-      { kind: "dragStarted", occurredAtMs: 10, pointerXPhysical: 10, pointerYPhysical: 10 },
-    ]);
-    expect(sampler.observe(pointer("pointerCancel", 40, 22, 12, 1))).toEqual([
-      { kind: "dragEnded", occurredAtMs: 40, pointerXPhysical: 22, pointerYPhysical: 12, cancelled: true },
-    ]);
+    expect(sampler.observe(pointer("pointerMove", 30, 20, 10, 1, 1))).toEqual([]);
+    expect(sampler.observe(pointer("pointerCancel", 40, 22, 12, 1))).toEqual([]);
 
     sampler.observe(pointer("pointerDown", 50, 5, 5, 1, 1));
     expect(sampler.observe(pointer("pointerCancel", 60, 5, 5, 1))).toEqual([]);
     expect(sampler.observe({ kind: "tick", occurredAtMs: 1000 })).toEqual([]);
-  });
-
-  it("cancels an active drag exactly once when hidden and drops a late rAF move", () => {
-    const sampler = new InputObservationSampler();
-    sampler.observe({ kind: "visibilityChanged", occurredAtMs: 0, visible: true });
-    sampler.observe(pointer("pointerDown", 10, 10, 10, 1, 1));
-    sampler.observe(pointer("pointerMove", 20, 20, 10, 1, 1));
-    sampler.observe(pointer("pointerMove", 30, 30, 15, 1, 1));
-
-    expect(sampler.observe({ kind: "visibilityChanged", occurredAtMs: 40, visible: false })).toEqual([
-      { kind: "dragEnded", occurredAtMs: 40, pointerXPhysical: 30, pointerYPhysical: 15, cancelled: true },
-    ]);
-    expect(sampler.observe({ kind: "visibilityChanged", occurredAtMs: 50, visible: false })).toEqual([]);
-    expect(sampler.flushDragMove()).toEqual([]);
-    expect(sampler.observe(pointer("pointerUp", 60, 30, 15, 1))).toEqual([]);
   });
 
   it("does not recognize gestures before a visible snapshot or while hidden", () => {

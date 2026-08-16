@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { PROTOCOL_VERSION, type AnimationObservation, type BubbleDirective, type BubbleExpiredObservation, type InputObservation, type RendererReadyObservation, type RuntimeSnapshot, type WindowKind } from "./pet-model";
+import { PROTOCOL_VERSION, type AnimationObservation, type InputObservation, type RendererReadyObservation, type WindowKind } from "./pet-model";
+import type { BubbleElapsedV3, BubbleEpochMessageV3, BubbleRendererReadyAckV3, BubbleRendererReadyV3, InPlaceActionObservationV3, InputObservationV3, PointerSessionAckV3, PointerSessionCloseV3, PointerSessionOpenV3, RuntimeSnapshotV3 } from "./runtime-protocol";
 
 export function isTauriRuntime(): boolean {
   return "__TAURI_INTERNALS__" in window;
@@ -61,14 +62,30 @@ export function observeInput(observation: InputObservation): Promise<void | unde
   return safeInvoke<void>("input_observed", { protocolVersion: PROTOCOL_VERSION, observation });
 }
 
+export function openPointerSession(request: PointerSessionOpenV3): Promise<PointerSessionAckV3> {
+  return requiredInvoke<PointerSessionAckV3>("pointer_session_open", { request });
+}
+
+export function observePointerSession(observation: InputObservationV3): Promise<void> {
+  return requiredInvoke<void>("pointer_session_observed", { observation });
+}
+
+export function closePointerSession(close: PointerSessionCloseV3): Promise<void> {
+  return requiredInvoke<void>("pointer_session_close", { close });
+}
+
+export function observeInPlaceAction(observation: InPlaceActionObservationV3): Promise<void> {
+  return requiredInvoke<void>("in_place_action_observed", { observation });
+}
+
 export function observeAnimation(observation: AnimationObservation): Promise<void | undefined> {
   return safeInvoke<void>("animation_observed", { observation });
 }
 
 export interface PresentationBootstrap {
-  protocolVersion: 2;
+  protocolVersion: 3;
   rendererEpoch: number;
-  snapshot: RuntimeSnapshot;
+  snapshot: RuntimeSnapshotV3;
 }
 
 export interface PresentationAck {
@@ -85,16 +102,20 @@ export function acknowledgeRendererReady(observation: RendererReadyObservation):
   return requiredInvoke<PresentationAck>("renderer_ready", { observation });
 }
 
-export function getAuthoritativeRuntimeSnapshot(): Promise<RuntimeSnapshot | undefined> {
-  return safeInvoke<RuntimeSnapshot>("get_runtime_snapshot");
+export function acknowledgeBubbleRendererReady(observation: BubbleRendererReadyV3): Promise<BubbleRendererReadyAckV3> {
+  return requiredInvoke<BubbleRendererReadyAckV3>("bubble_renderer_ready", { observation });
 }
 
-export function getActiveBubbleDirective(): Promise<BubbleDirective | undefined> {
-  return safeInvoke<BubbleDirective>("get_active_bubble_directive");
+export function reportBubblePrepared(observation: BubbleEpochMessageV3): Promise<void> {
+  return requiredInvoke<void>("bubble_prepared", { observation });
 }
 
-export function observeBubble(observation: BubbleExpiredObservation): Promise<void | undefined> {
-  return safeInvoke<void>("bubble_observed", { observation });
+export function reportBubblePresented(observation: BubbleEpochMessageV3): Promise<void> {
+  return requiredInvoke<void>("bubble_presented", { observation });
+}
+
+export function reportBubbleElapsed(observation: BubbleElapsedV3): Promise<void> {
+  return requiredInvoke<void>("bubble_elapsed", { observation });
 }
 
 function reportBridgeError(source: string, error: unknown): void {

@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  parseBubbleDirective,
-  parseBubbleExpiredObservation,
-  parseTutorialBubbleDirective,
   parseInputObservation,
   parseMotionPlan,
   parseRendererReadyObservation,
@@ -22,24 +19,6 @@ describe("native payload normalization", () => {
     expect(parseRendererReadyObservation({ ...ready, opaquePixelCount: 0 })).toBeNull();
     expect(parseRendererReadyObservation({ ...ready, rendererEpoch: 0 })).toBeNull();
     expect(parseRendererReadyObservation({ ...ready, untrusted: true })).toBeNull();
-  });
-  it("accepts only strict versioned bubble directives and expiry observations", () => {
-    const directive = {
-      protocolVersion: 2, sequence: 4, id: 9, category: "click", text: "轻点，我又不是刷新按钮。",
-      anchor: "abovePet", issuedAtMs: 1_000, durationMs: 2_800, replacePolicy: "replaceCurrent",
-    };
-    expect(parseBubbleDirective(directive)).toEqual(directive);
-    expect(parseBubbleDirective({ ...directive, protocolVersion: 1 })).toBeNull();
-    expect(parseBubbleDirective({ ...directive, category: "future" })).toBeNull();
-    expect(parseBubbleDirective({ ...directive, durationMs: 999 })).toBeNull();
-    expect(parseBubbleDirective({ ...directive, durationMs: 10_001 })).toBeNull();
-    expect(parseBubbleDirective({ ...directive, sequence: Number.MAX_SAFE_INTEGER + 1 })).toBeNull();
-    expect(parseBubbleDirective({ ...directive, localDecision: true })).toBeNull();
-
-    const expired = { protocolVersion: 2, sequence: 4, id: 9, kind: "expired" };
-    expect(parseBubbleExpiredObservation(expired)).toEqual(expired);
-    expect(parseBubbleExpiredObservation({ ...expired, sequence: 0 })).toBeNull();
-    expect(parseBubbleExpiredObservation({ ...expired, kind: "closed" })).toBeNull();
   });
   it("accepts only a timestamped single-click observation", () => {
     expect(parseInputObservation({ kind: "singleClick", occurredAtMs: 120 }))
@@ -68,15 +47,10 @@ describe("native payload normalization", () => {
     expect(parseInputObservation({ kind: "petting", occurredAtMs: 2_000, durationMs: -1, pathLength: 100 })).toBeNull();
   });
 
-  it("accepts only timestamped drag observations and requires cancellation on drag end", () => {
-    expect(parseInputObservation({ kind: "dragStarted", occurredAtMs: 10, pointerXPhysical: 20, pointerYPhysical: 30 }))
-      .toEqual({ kind: "dragStarted", occurredAtMs: 10, pointerXPhysical: 20, pointerYPhysical: 30 });
-    expect(parseInputObservation({ kind: "dragMoved", occurredAtMs: 11, pointerXPhysical: 21, pointerYPhysical: 31 }))
-      .toEqual({ kind: "dragMoved", occurredAtMs: 11, pointerXPhysical: 21, pointerYPhysical: 31 });
-    expect(parseInputObservation({ kind: "dragEnded", occurredAtMs: 12, pointerXPhysical: 22, pointerYPhysical: 32, cancelled: true }))
-      .toEqual({ kind: "dragEnded", occurredAtMs: 12, pointerXPhysical: 22, pointerYPhysical: 32, cancelled: true });
-    expect(parseInputObservation({ kind: "dragStarted", pointerXPhysical: 20, pointerYPhysical: 30 })).toBeNull();
-    expect(parseInputObservation({ kind: "dragEnded", occurredAtMs: 12, pointerXPhysical: 22, pointerYPhysical: 32 })).toBeNull();
+  it("rejects legacy unscoped drag observations", () => {
+    expect(parseInputObservation({ kind: "dragStarted", occurredAtMs: 10, pointerXPhysical: 20, pointerYPhysical: 30 })).toBeNull();
+    expect(parseInputObservation({ kind: "dragMoved", occurredAtMs: 11, pointerXPhysical: 21, pointerYPhysical: 31 })).toBeNull();
+    expect(parseInputObservation({ kind: "dragEnded", occurredAtMs: 12, pointerXPhysical: 22, pointerYPhysical: 32, cancelled: true })).toBeNull();
   });
 
   it("accepts Rust state aliases and rejects malformed values", () => {
@@ -89,13 +63,6 @@ describe("native payload normalization", () => {
       state: "idle",
       facing: "right",
     });
-  });
-
-  it("accepts only complete Rust-issued tutorial directives", () => {
-    expect(parseTutorialBubbleDirective({ protocolVersion: 2, sequence: 1, id: 1, visible: true, text: "点我一下？" }))
-      .toEqual({ protocolVersion: 2, sequence: 1, id: 1, visible: true, text: "点我一下？" });
-    expect(parseTutorialBubbleDirective({ protocolVersion: 2, sequence: 1, id: 1, visible: false, text: "本地文本" })).toBeNull();
-    expect(parseTutorialBubbleDirective({ protocolVersion: 1, sequence: 1, id: 1, visible: true, text: "旧协议" })).toBeNull();
   });
 
   it("accepts only complete versioned motion plans", () => {

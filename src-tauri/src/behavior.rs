@@ -25,8 +25,8 @@ pub struct PlannerConfig {
 impl Default for PlannerConfig {
     fn default() -> Self {
         Self {
-            first_action_min_ms: 480_000,
-            first_action_max_ms: 900_000,
+            first_action_min_ms: 30_000,
+            first_action_max_ms: 90_000,
             action_min_ms: ACTION_MIN_MS,
             action_max_ms: ACTION_MAX_MS,
             // Companion mode never jumps by itself. The historic jump plans
@@ -51,9 +51,9 @@ impl PlannerConfig {
             config.action_min_ms,
             config.action_max_ms,
         ) = match preset {
-            crate::model::RhythmPreset::Calm => (1_200_000, 2_100_000, 1_500_000, 2_700_000),
-            crate::model::RhythmPreset::Default => (480_000, 900_000, 720_000, 1_500_000),
-            crate::model::RhythmPreset::Lively => (180_000, 420_000, 300_000, 720_000),
+            crate::model::RhythmPreset::Calm => (90_000, 180_000, 300_000, 600_000),
+            crate::model::RhythmPreset::Default => (30_000, 90_000, 120_000, 300_000),
+            crate::model::RhythmPreset::Lively => (15_000, 45_000, 60_000, 180_000),
         };
         config
     }
@@ -73,6 +73,7 @@ pub struct BehaviorPlanner<R> {
     next_sequence: u64,
     next_action_due_at_ms: u64,
     dragging: bool,
+    restart_cadence_after_arrival: bool,
 }
 
 impl<R: RandomSource> BehaviorPlanner<R> {
@@ -110,6 +111,7 @@ impl<R: RandomSource> BehaviorPlanner<R> {
             next_sequence: 1,
             next_action_due_at_ms: now_ms.saturating_add(first_delay),
             dragging: false,
+            restart_cadence_after_arrival: false,
         };
         planner.active_plan = planner.idle_plan(now_ms, first_delay);
         planner
@@ -140,9 +142,15 @@ impl<R: RandomSource> BehaviorPlanner<R> {
             self.choose_action(now_ms)
         } else {
             self.behavior = BehaviorState::Idle;
-            let mut delay = self
-                .rng
-                .range(self.config.action_min_ms, self.config.action_max_ms);
+            let mut delay = if std::mem::take(&mut self.restart_cadence_after_arrival) {
+                self.rng.range(
+                    self.config.first_action_min_ms,
+                    self.config.first_action_max_ms,
+                )
+            } else {
+                self.rng
+                    .range(self.config.action_min_ms, self.config.action_max_ms)
+            };
             if let Some(last_jump) = self.last_jump_completed_at_ms {
                 delay = delay.max(
                     last_jump
@@ -172,6 +180,49 @@ impl<R: RandomSource> BehaviorPlanner<R> {
     }
     pub fn next_action_due_at_ms(&self) -> u64 {
         self.next_action_due_at_ms
+    }
+
+    pub fn interrupt_to_idle(&mut self, now_ms: u64) -> MotionPlan {
+        self.position = self.position_at(now_ms);
+        self.dragging = false;
+        self.behavior = BehaviorState::Idle;
+        let delay = self
+            .rng
+            .range(self.config.action_min_ms, self.config.action_max_ms);
+        let plan = self.idle_plan(now_ms, delay);
+        self.next_action_due_at_ms = now_ms.saturating_add(delay);
+        self.active_plan = plan.clone();
+        plan
+    }
+
+    /// Starts a fresh visible scheduling epoch after suspend/resume or a
+    /// discontinuous runtime clock. The last position confirmed by the native
+    /// window is the only safe restart point; an expired pre-suspend plan must
+    /// never be replayed or fast-forwarded on wake.
+    pub fn recover_visible_session(
+        &mut self,
+        now_ms: u64,
+        confirmed_position: WorldPoint,
+    ) -> MotionPlan {
+        let position = if confirmed_position.is_valid() {
+            self.footing.clamp(&confirmed_position)
+        } else {
+            self.footing.clamp(&self.position)
+        };
+        self.position = position;
+        self.dragging = false;
+        self.behavior = BehaviorState::Idle;
+        self.last_jump_completed_at_ms = None;
+        self.previous_action_was_jump = false;
+        self.restart_cadence_after_arrival = false;
+        let delay = self.rng.range(
+            self.config.first_action_min_ms,
+            self.config.first_action_max_ms,
+        );
+        let plan = self.idle_plan(now_ms, delay);
+        self.next_action_due_at_ms = now_ms.saturating_add(delay);
+        self.active_plan = plan.clone();
+        plan
     }
 
     pub fn set_rhythm(
@@ -206,9 +257,27 @@ impl<R: RandomSource> BehaviorPlanner<R> {
         self.drag_plan(now_ms)
     }
 
+    pub fn drag_to_on_footing(
+        &mut self,
+        now_ms: u64,
+        footing: Footing,
+        point: WorldPoint,
+    ) -> MotionPlan {
+        if self.dragging
+            && footing.is_valid()
+            && point.is_valid()
+            && point.monitor_id == footing.monitor_id
+        {
+            self.footing = footing;
+            self.position = point;
+        }
+        self.drag_plan(now_ms)
+    }
+
     pub fn land_after_drag(&mut self, now_ms: u64) -> MotionPlan {
         self.dragging = false;
         self.behavior = BehaviorState::Landing;
+        self.restart_cadence_after_arrival = true;
         let from = self.position.clone();
         let to = self.footing.clamp(&from);
         let plan = self.plan(
@@ -250,6 +319,7 @@ impl<R: RandomSource> BehaviorPlanner<R> {
     pub fn reanchor(&mut self, now_ms: u64, footing: Footing, position: WorldPoint) -> MotionPlan {
         self.dragging = false;
         self.behavior = BehaviorState::Landing;
+        self.restart_cadence_after_arrival = true;
         self.footing = footing;
         let from = position;
         let to = self.footing.clamp(&from);
@@ -275,36 +345,7 @@ impl<R: RandomSource> BehaviorPlanner<R> {
         if self.dragging {
             return self.position.clone();
         }
-        let plan = &self.active_plan;
-        let elapsed = now_ms
-            .saturating_sub(plan.started_at_ms)
-            .min(plan.duration_ms);
-        if let Some(arc) = &plan.arc {
-            if elapsed <= arc.start_offset_ms {
-                return plan.from.clone();
-            }
-            if elapsed >= arc.end_offset_ms {
-                return plan.to.clone();
-            }
-            let t = (elapsed - arc.start_offset_ms) as f64
-                / (arc.end_offset_ms - arc.start_offset_ms) as f64;
-            let a = 1.0 - t;
-            return WorldPoint::new(
-                plan.from.monitor_id.clone(),
-                a * a * plan.from.x_logical
-                    + 2.0 * a * t * arc.apex.x_logical
-                    + t * t * plan.to.x_logical,
-                a * a * plan.from.y_logical
-                    + 2.0 * a * t * arc.apex.y_logical
-                    + t * t * plan.to.y_logical,
-            );
-        }
-        let t = elapsed as f64 / plan.duration_ms as f64;
-        WorldPoint::new(
-            plan.from.monitor_id.clone(),
-            plan.from.x_logical + (plan.to.x_logical - plan.from.x_logical) * t,
-            plan.from.y_logical + (plan.to.y_logical - plan.from.y_logical) * t,
-        )
+        self.active_plan.position_at(now_ms)
     }
 
     fn choose_action(&mut self, now_ms: u64) -> MotionPlan {
@@ -463,8 +504,8 @@ impl<R: RandomSource> BehaviorPlanner<R> {
     }
 }
 
-const ACTION_MIN_MS: u64 = 720_000;
-const ACTION_MAX_MS: u64 = 1_500_000;
+const ACTION_MIN_MS: u64 = 120_000;
+const ACTION_MAX_MS: u64 = 300_000;
 const DRAG_PLAN_DURATION_MS: u64 = 60_000;
 
 #[derive(Debug)]
@@ -505,31 +546,28 @@ mod tests {
         let calm = PlannerConfig::for_rhythm(RhythmPreset::Calm);
         assert_eq!(
             (calm.first_action_min_ms, calm.first_action_max_ms),
-            (1_200_000, 2_100_000)
+            (90_000, 180_000)
         );
-        assert_eq!(
-            (calm.action_min_ms, calm.action_max_ms),
-            (1_500_000, 2_700_000)
-        );
+        assert_eq!((calm.action_min_ms, calm.action_max_ms), (300_000, 600_000));
 
         let normal = PlannerConfig::for_rhythm(RhythmPreset::Default);
         assert_eq!(
             (normal.first_action_min_ms, normal.first_action_max_ms),
-            (480_000, 900_000)
+            (30_000, 90_000)
         );
         assert_eq!(
             (normal.action_min_ms, normal.action_max_ms),
-            (720_000, 1_500_000)
+            (120_000, 300_000)
         );
 
         let lively = PlannerConfig::for_rhythm(RhythmPreset::Lively);
         assert_eq!(
             (lively.first_action_min_ms, lively.first_action_max_ms),
-            (180_000, 420_000)
+            (15_000, 45_000)
         );
         assert_eq!(
             (lively.action_min_ms, lively.action_max_ms),
-            (300_000, 720_000)
+            (60_000, 180_000)
         );
         assert_eq!(normal.walk_probability_percent, 100);
         assert_eq!((normal.walk_min_ms, normal.walk_max_ms), (700, 1_400));
@@ -668,5 +706,167 @@ mod tests {
         assert!(landing.sequence < snapshot.sequence);
         assert_eq!(snapshot.position, planner.position_at(240));
         assert!(snapshot.validate().is_ok());
+    }
+
+    #[test]
+    fn drag_can_transfer_the_activity_footing_to_the_monitor_under_the_pointer() {
+        let left = Footing {
+            id: "left:desktop".into(),
+            monitor_id: "left".into(),
+            top_y_logical: 420.0,
+            min_x_logical: 0.0,
+            max_x_logical: 500.0,
+            source: FootingSource::DesktopWorkArea,
+        };
+        let primary = Footing {
+            id: "primary:desktop".into(),
+            monitor_id: "primary".into(),
+            top_y_logical: 620.0,
+            min_x_logical: 0.0,
+            max_x_logical: 900.0,
+            source: FootingSource::DesktopWorkArea,
+        };
+        let mut planner = BehaviorPlanner::new(
+            PlannerConfig::default(),
+            ScriptedRng::new(vec![8_000]),
+            WorldPoint::new("left", 100.0, 420.0),
+            left,
+            0,
+        );
+        planner.begin_drag(100);
+
+        let plan = planner.drag_to_on_footing(
+            110,
+            primary.clone(),
+            WorldPoint::new("primary", 300.0, 220.0),
+        );
+
+        assert_eq!(planner.footing(), &primary);
+        assert_eq!(plan.to, WorldPoint::new("primary", 300.0, 220.0));
+        assert_eq!(plan.kind, MotionKind::Drag);
+    }
+
+    #[test]
+    fn higher_priority_presentation_interrupts_motion_at_the_sampled_position() {
+        let footing = Footing {
+            id: "desktop".into(),
+            monitor_id: "primary".into(),
+            top_y_logical: 420.0,
+            min_x_logical: 0.0,
+            max_x_logical: 500.0,
+            source: FootingSource::DesktopWorkArea,
+        };
+        let mut config = PlannerConfig::default();
+        config.first_action_min_ms = 1;
+        config.first_action_max_ms = 1;
+        let mut planner = BehaviorPlanner::new(
+            config,
+            ScriptedRng::new(vec![1, 1_000, 1_000]),
+            WorldPoint::new("primary", 100.0, 420.0),
+            footing,
+            0,
+        );
+        planner.tick(1).expect("walking plan");
+        let expected = planner.position_at(101);
+
+        let idle = planner.interrupt_to_idle(101);
+
+        assert_eq!(planner.behavior(), BehaviorState::Idle);
+        assert_eq!(idle.from, expected);
+        assert_eq!(idle.to, expected);
+        assert_eq!(planner.active_plan(), &idle);
+    }
+
+    #[test]
+    fn drag_drop_and_reanchor_restart_the_default_first_walk_deadline() {
+        let footing = Footing {
+            id: "desktop".into(),
+            monitor_id: "primary".into(),
+            top_y_logical: 420.0,
+            min_x_logical: 0.0,
+            max_x_logical: 500.0,
+            source: FootingSource::DesktopWorkArea,
+        };
+        let position = WorldPoint::new("primary", 100.0, 420.0);
+
+        let mut dropped = BehaviorPlanner::new(
+            PlannerConfig::default(),
+            ScriptedRng::new(vec![90_000, 300_000, 0, 700, 0]),
+            position.clone(),
+            footing.clone(),
+            0,
+        );
+        dropped.begin_drag(100);
+        let landing = dropped.land_after_drag(100);
+        let landing_end = landing.started_at_ms + landing.duration_ms;
+        assert_eq!(
+            dropped.tick(landing_end).expect("idle after drop").kind,
+            MotionKind::Idle
+        );
+        assert!(dropped.next_action_due_at_ms() <= landing_end + 90_000);
+        assert_eq!(
+            dropped
+                .tick(dropped.next_action_due_at_ms())
+                .expect("walk after drop")
+                .kind,
+            MotionKind::Walk
+        );
+
+        let mut reanchored = BehaviorPlanner::new(
+            PlannerConfig::default(),
+            ScriptedRng::new(vec![90_000, 300_000, 0, 700, 0]),
+            position.clone(),
+            footing.clone(),
+            0,
+        );
+        let landing = reanchored.reanchor(100, footing, position);
+        let landing_end = landing.started_at_ms + landing.duration_ms;
+        assert_eq!(
+            reanchored
+                .tick(landing_end)
+                .expect("idle after reanchor")
+                .kind,
+            MotionKind::Idle
+        );
+        assert!(reanchored.next_action_due_at_ms() <= landing_end + 90_000);
+        assert_eq!(
+            reanchored
+                .tick(reanchored.next_action_due_at_ms())
+                .expect("walk after reanchor")
+                .kind,
+            MotionKind::Walk
+        );
+    }
+
+    #[test]
+    fn clock_discontinuity_discards_the_old_plan_and_restarts_from_confirmed_position() {
+        let footing = Footing {
+            id: "desktop".into(),
+            monitor_id: "primary".into(),
+            top_y_logical: 420.0,
+            min_x_logical: 0.0,
+            max_x_logical: 500.0,
+            source: FootingSource::DesktopWorkArea,
+        };
+        let mut planner = BehaviorPlanner::new(
+            PlannerConfig::default(),
+            ScriptedRng::new(vec![30_000, 90_000, 0, 700]),
+            WorldPoint::new("primary", 100.0, 420.0),
+            footing,
+            0,
+        );
+        let confirmed = WorldPoint::new("primary", 118.0, 420.0);
+
+        let idle = planner.recover_visible_session(500_000, confirmed.clone());
+
+        assert_eq!(idle.kind, MotionKind::Idle);
+        assert_eq!(idle.from, confirmed);
+        assert_eq!(planner.position(), &confirmed);
+        assert_eq!(planner.next_action_due_at_ms(), 590_000);
+        assert!(planner.tick(589_999).is_none());
+        assert_eq!(
+            planner.tick(590_000).expect("new epoch first walk").kind,
+            MotionKind::Walk
+        );
     }
 }

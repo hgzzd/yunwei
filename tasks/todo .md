@@ -1,5 +1,205 @@
 # 云尾兽 MVP 实施清单
 
+## 当前代码快照留存（2026-08-17）
+
+- [x] 冻结本轮优化范围，保留“偶尔消失、点击互动偏少”为后续问题，不在本次快照中继续修改产品行为。
+- [x] 更新 `README.md`，准确说明当前 Rust/TypeScript 权威边界、开发验证方式、已完成能力和已知问题。
+- [x] 复核变更范围并排除本机 `target/` 验收产物。
+- [x] 运行 Windows `npm run check`、Rust 全量测试、格式与 diff 检查。
+- [ ] 提交并推送 `agent/runtime-snapshot`，记录 commit 与远端分支。
+
+### Review（推送前）
+
+- 原生 Windows 已由用户确认拖动与设置切换正常；“宠物偶尔消失”和“点击互动偏少”保留为后续独立诊断/优化事项。
+- README 已同步当前 Rust 权威 v3 运行时、Pointer Session、独立 bubble、验证命令和非正式发布边界。
+- 已通过原生 Windows `npm run check`：24 个 Vitest 文件、117 个用例及生产构建通过。
+- 已通过 `cargo test --manifest-path src-tauri/Cargo.toml`：190 个 Rust 测试通过；`cargo fmt --check` 与 `git diff --check` 通过。
+- 根目录 `target/` 仅包含本机 smoke evidence，已加入忽略规则且不进入代码快照。
+
+## 拖拽、活动与说话运行时重构（实施中，2026-08-12）
+
+### 模块顺序
+
+- [x] A1：运行时基础纵切——独立 runtime protocol v3，纯 `RuntimeCore` 效果边界，走动计划中点产生原生窗口位置命令。
+- [x] A2：效果执行模块——运动 latest-wins、持久化串行、诊断有界非阻塞，运行时外部副作用移出领域锁。
+- [x] A3：指针会话模块——open/ack/close、原生阈值与按键权威、命中代次、跨屏拖拽与 watchdog，删除逐帧 `DragMoved` 坐标路径。
+- [x] A4：位置与落点模块——最高 30Hz 连续原生运动、家园锚点事务、固定/跟随语义、settings v3→v4 迁移与失败补偿。
+- [ ] A5：生命迹象模块——Rust 调度 `InPlaceActionDirective`、互动动作、可见会话 epoch、专用微动作资源契约与静态降级。
+- [ ] A6：表达与气泡模块——教程只占展示优先级，互动/ambient 机会，prepare/show/commit/presented/accepted 呈现确认。
+- [ ] A7：空闲资源与验收——取消全局 33ms 忙轮询和静态 rAF，补脱敏结果日志、全量回归与 Windows 候选验收记录。
+
+### A1 实施计划
+
+- [x] A1.1 RED：添加共享 `activity-interaction-v3.json` 与 Rust/TypeScript 严格解析测试，证明当前缺少 v3 字段并拒绝 v2/未知键/非法时长/旧序号。
+- [x] A1.2 GREEN：建立独立 runtime v3 协议模块和相对时间 `MotionPlan`；settings patch/snapshot 保持独立 v2，避免意外扩散。
+- [x] A1.3 RED→GREEN：通过纯公共接口证明一个走动计划在起点、中点、终点产生有序 `WindowMotionEffect`，失败结果不推进已应用位置。
+- [x] A1.4 RED→GREEN：以 fake window adapter 消费中点效果，证明使用 Rust 采样位置而非只在计划切换时跳到端点。
+- [x] A1.5 REFACTOR/回归：去除模块内重复、更新协议权威测试，运行 Rust 回归、TypeScript typecheck/可用测试、格式与 diff 检查。
+
+### A1 收束边界
+
+- runtime protocol 与 settings protocol 从本模块起分离；A1 不提前修改 settings schema。
+- A1 只建立一条“Rust 计划→纯效果→fake 原生窗口→带 ID 结果”纵向闭环；三通道并发策略在 A2 完成。
+- Pointer Session、家园锚点 v4、原地动作和 bubble 状态机在 A1 仅保留 v3 契约位置，不提前实现后续策略。
+- 当前 WSL Vitest 受缺失 `@rollup/rollup-linux-x64-gnu` 阻塞；本轮不安装或升级依赖，以 TypeScript typecheck 与严格静态检查补充，但不把它冒充为 Vitest 通过。
+
+### A1 进度记录（2026-08-12）
+
+- 第一轮 RED：`RuntimeCore` / `RuntimeEvent` / `RuntimeEffect` 不存在，中点测试以 E0432 失败；回执测试因缺少 `WindowPositionApplied/Failed` 失败；fake adapter 测试因缺少 `WindowMotionPort` 失败。
+- 第一轮 GREEN：纯核心在走动 500ms 中点产生 x=150 的带 ID 窗口效果；失败或过期回执不推进已应用位置，匹配成功才提交。
+- 生产接线：可见且非拖拽时以 34ms 上限节奏采样 Rust 计划，锁内只产生效果，锁外由 Tauri `WindowMotionPort` 应用，结果再回到核心。
+- 自审 RED→GREEN：发现初版会对 idle 每 34ms 重复移窗；先用失败测试锁定，再改为 idle/零位移不产生窗口效果。
+- v3 进度：新增共享夹具与 Rust/TypeScript `MotionPlanV3`，使用 `elapsedAtDispatchMs` 并严格拒绝 v2、`startedAtMs` 和未知键；完整 v3 snapshot/action/bubble/pointer 契约仍属 A1.1/A1.2 待完成。
+- 局部回归：Rust lib 83 项通过，`npm run typecheck`、`cargo fmt --check` 与 `git diff --check` 通过；Vitest 仍受已记录的 WSL Rollup 可选包缺失阻塞。
+- 第二轮协议 RED→GREEN：共享夹具扩展到 Pointer Session、`InputObservation`、`InPlaceActionDirective`、bubble prepare/show/presented 消息与完整 `RuntimeSnapshot`；Rust/TypeScript 均严格拒绝未知键、v2 和旧快照序号，并保留无按压会话的 hover 合法语义。
+- 运动闭环补强：计划替换会使旧窗口回执失效；终点成功确认后同一 sequence 不再被主循环重新激活或重复发送端点命令；v2 内部模型与 v3 线协议共用一套 Rust 运动采样数学。
+- A1 完整回归：`cargo test --manifest-path src-tauri/Cargo.toml` 87 项通过；`npm run config:check`、`npm run assets:check`、`npm run typecheck`、`cargo fmt --check`、`git diff --check` 通过。Vitest 仍在启动前因缺少 `@rollup/rollup-linux-x64-gnu` 阻塞，未安装或升级依赖。
+- 协调切换状态：v3 完整契约已建立但尚未接入生产事件名；工作分支在 A3–A6 完成前不得作为候选发布，最终必须原子移除生产 v2，不能形成双权威回退。
+
+### A2 实施计划
+
+- [x] A2.1 RED：以 fake slow window/log/save 证明当前同步执行模型会阻塞运动截止时间，并锁定三条通道的容量与顺序语义。
+- [x] A2.2 GREEN：建立 `RuntimeEffectDispatcher` 深模块；窗口通道容量 1 且 latest-wins，持久化通道严格串行且不丢，诊断通道有界、优先淘汰低优先级且绝不阻塞产品状态。
+- [x] A2.3 RED→GREEN：效果执行结果以 operation ID 回到 `RuntimeCore`；旧窗口结果、慢日志和慢保存均不能覆盖新运动或阻塞领域转换。
+- [x] A2.4 RED→GREEN：把运行循环中的 emit、bubble show/hide、诊断写入和设置保存改为“锁内产生拥有所有权的输出、锁外执行”；环境查询、启动呈现、输入与拖拽路径同步完成边界切换。
+- [x] A2.5 REFACTOR/回归：三条通道收口到 `RuntimeEffectDispatcher`，诊断状态使用原子快照避免锁车队，保持设置事务失败补偿语义并运行完整 Rust 回归。
+
+### A2 收束边界
+
+- A2 只重构副作用调度与锁边界，不实现 Pointer Session、settings v4、动作选择或新 bubble 状态机。
+
+### A2 进度记录（2026-08-12）
+
+- RED：`SerialLane` 缺少阻塞消费接口导致编译失败；随后新增慢窗口只保留最新目标、慢保存不延迟窗口通道、诊断唤醒与三通道隔离测试。
+- GREEN：窗口命令由容量 1 的 latest-wins 通道交给专用 worker，返回带 operation ID 的 `RuntimeEvent`；持久化严格 FIFO；诊断容量 256 并按优先级有界淘汰。
+- 锁边界：speech/tutorial/motion snapshot/visibility/settings emit、窗口 show/hide、启动呈现、环境查询和持久化均改为锁内构造 owned 输出、锁外执行；诊断 degraded 状态改为原子读取，设置快照不再等待日志文件锁。
+- A2 自动回归：`cargo test --manifest-path src-tauri/Cargo.toml` 92 项通过；格式检查随 `cargo fmt` 收敛。TypeScript 未修改，本模块最终合并前仍按 A1 记录受缺失 Rollup 平台包阻塞。
+
+### A3 实施计划
+
+- [x] A3.1 RED：建立纯 Rust `PointerSessionCore` 测试，覆盖 open/ack、旧序号/不同 pointer 拒绝、250ms 确认超时、命中代次和 watchdog。
+- [x] A3.2 GREEN：定义原生指针能力端口，Rust 返回按 DPI 换算的系统拖拽阈值；会话存续时智能命中强制交互，陈旧命中效果执行前做代次 CAS 与主键检查。
+- [x] A3.3 RED→GREEN：建立 TypeScript `PointerSessionController`，确认前只保留最新移动和一次终止；使用 required invoke，超时/拒绝释放捕获，不把失败当成功。
+- [x] A3.4 RED→GREEN：Rust 接受一次 session 关联的 `DragStarted` 后由原生全局光标/主键采样推进拖拽；前端停止发送逐帧 `DragMoved`，拖拽中 lost capture 不推断释放。
+- [x] A3.5 RED→GREEN：原生主键释放完成拖拽；连续 500ms 不可读、隐藏或 watchdog 超时明确取消并恢复；旧 session close 安全忽略。
+- [x] A3.6 REFACTOR/回归：删除生产旧无 session start/move/end 和 rAF 拖拽队列，更新共享夹具与 Rust/TS 严格解析，运行完整回归。
+- [x] A3.7 审查修复 RED：锁定 dragging pointer-up 不得提前结束、DragStarted 投递失败必须收敛、拖拽中 watchdog、旧 ended epoch、取消回退与终端目标确认。
+- [x] A3.8 审查修复 GREEN：Open 入口先失效命中代次且不等待 RuntimeData；命中效果用执行令牌与原生主键复核防止旧穿透切断新按压。
+- [x] A3.9 REFACTOR：Win32 指针读取下沉到窄端口/fake；清除 v2 无 session 拖拽生产路径；扩充共享 v3 对抗夹具并重新进行专项审查。
+
+### A3 收束边界
+
+- A3 只协调指针、命中与拖拽生命周期；家园锚点 v4 的原子提交/补偿留在 A4，原地动作与 bubble 呈现确认分别留在 A5/A6。
+- 窗口运动允许丢弃尚未执行的旧目标但绝不丢当前最新目标；设置持久化绝不 latest-wins；诊断丢弃不得改变产品状态。
+- 不引入异步运行时或新依赖，使用标准库同步原语与现有 Tauri 线程模型；所有通道行为通过纯 fake port 与可注入执行器测试。
+
+### A3 进度记录（2026-08-12）
+
+- RED：纯 `PointerSessionCore`、TS controller、原生端口、pending ended、快速释放、旧 epoch、lost capture、500ms unreadable、跨屏 DPI、latest target、终态失败/补偿/隐藏与旧已出队 effect 栅栏均先以缺接口、错误状态或对抗测试失败锁定。
+- GREEN：Rust 只确认一次 Pointer Session 后采样原生全局光标与主键；TS 只保留确认前最新事实并等待权威 ended；旧 v2 `DragMoved` 生产入口已删除，Win32 读取藏在窄 trait 后。
+- 终态安全：目标落位、原位补偿和双窗口隐藏进入同一可注入端口；只有确认成功才更新 Rust 或发布隐藏。终态 confirm/discard 与 motion worker 的 pending fence 位于同一窗口事务锁内，已出队旧目标不能反向覆盖终态。
+- 对抗复审：三轮只读复审逐项修复 pending ended、同代命中冻结、光标失败回退 `(0,0)`、夹具仅列名称、终态补偿假恢复、hide 假成功和已出队旧 effect 竞态；最终复审结论“无 A3 blocker”。
+- 自动回归：最新完整 Rust 回归 110 项通过；随后新增 3 个夹具终态路径与 operation fence 测试，专项 7 项通过。`npm run typecheck`、配置、资源、格式、Windows GNU target check 与 `git diff --check` 通过。
+- 环境限制：Vitest 仍在启动前因缺少现有 `@rollup/rollup-linux-x64-gnu` 可选包阻塞；遵守约束未安装/升级依赖。原生 Windows 手工拖拽仍留待 A7 候选验收，不冒充自动通过。
+
+### A4 实施计划
+
+- [x] A4.1 RED：定义 settings schema v4 `HomeAnchor`（sprite bottom-center）与显式 v3 左上角迁移输入；覆盖三档尺寸、100%/150% DPI、负坐标显示器和未知/损坏字段。
+- [x] A4.2 GREEN：在显示器信息可用后完成延迟迁移并原子保存 v4；v4 运行时只读取 `normalizedAnchorX/Y`，旧 `normalizedX/Y` 不再作为真相。
+- [x] A4.3 RED→GREEN：建立纯 `DropTransaction`，区分 committed home、provisional applied、persist commit point、memory commit；保存失败补偿原位，补偿/隐藏失败进入显式恢复降级。
+- [x] A4.4 RED→GREEN：固定模式以家园锚点左右各一宠物宽构建同屏活动域、纵向不变；跟随模式使用带 footing epoch 的临时 `FollowOffset`，环境 epoch 变化清零且从不持久化。
+- [x] A4.5 GREEN：生产拖拽释放接入 DropTransaction 与串行持久化通道；删除旧 `safe_position` 左上角直接提交和旧端点式位置应用路径，保证窗口/文件/内存提交顺序唯一。
+- [x] A4.6 RED→GREEN：重启、重置、显示器断开/恢复、尺寸/DPI 改变均从 HomeAnchor 安全恢复完整可见位置，不让活动位置反向覆盖家园锚点。
+- [x] A4.7 REFACTOR/回归：扩充统一夹具的 v3→v4、provisional、save/compensation/hide 失败案例；运行 Rust、TS 静态/可用测试、Windows target、格式与对抗审查。
+
+### A4 边界决定
+
+- settings 文件 schema 与 runtime protocol 独立：本模块只把 settings 从 v3 升到 v4，runtime 保持 v3。
+- v3→v4 迁移需要 monitor、尺寸与 DPI，因此 settings load 只保留待迁移输入；窗口初始化取得环境后一次性解析、原子保存，再建立 planner，禁止猜测显示器几何。
+- 文件原子替换成功是唯一持久化提交点；提交前绝不修改 committed home，提交后内存必须采用同一候选。跟随模式拖放不写 HomeAnchor。
+
+### A4 对抗复审后的重排（2026-08-12）
+
+- [x] 环境恢复不再先改 committed HomeAnchor；只构造候选，文件保存成功后才采用内存设置，失败保留旧真相且不发布候选运动。
+- [x] 将跨 DPI 拖放的目标尺寸与位置作为同一原生落位，失败补偿原尺寸与原位置；候选锚点使用目标显示器物理尺寸。
+- [x] 将 FollowOffset 从未消费的绝对点改为相对当前权威 footing 参考点的逻辑向量，并由显式 footing epoch 控制失效。
+- [x] 删除 v4 外部 `normalizedX` 入口，旧坐标只允许由 settings v1-v3 迁移器读取；reset 使用领域意图或 v4 锚点字段。
+- [x] future settings schema 禁止被 v4 启动流程覆盖；设置窗口 size/position/hit-test 进入可失败事务并补偿。
+- [x] 扩展统一夹具与生产 reducer 测试后再次对抗复审；最终复审确认 A4 blocker 清零。
+
+### A4 第二轮对抗复审重排（2026-08-12）
+
+- [x] 环境/显示器恢复只形成 transient recovery placement，禁止写入或覆盖 committed HomeAnchor；保存失败后 planner 不得保留未提交候选。
+- [x] 设置事务改为 provisional window policy → atomic persistence commit → memory commit；持久化失败补偿旧窗口，补偿失败进入显式恢复降级。
+- [x] 设置窗口策略成功/补偿均在同一窗口栅栏内同步 RuntimeCore applied position。
+- [x] 为 position recovery 建立可重试状态和清零路径，不能一次失败后永久不可见。
+- [x] 统一夹具补齐 unrecoverable persist、迁移 expected anchor、跨 DPI size/bottom-center/compensation、环境恢复与 follow epoch。
+
+### A4 最终复审 blocker 修复（2026-08-12）
+
+- [x] RED→GREEN：终态设置/拖放窗口操作不得把 motion worker 的短暂锁竞争解释为原生失败；同步 IPC 先卸载到后台，再按同一 window transaction 串行等待。
+- [x] RED→GREEN：窗口策略返回实际 settings 与实际 placement；成功提交禁止二次查询几何，失败补偿必须把实际 rollback placement 交回调用方。
+- [x] RED→GREEN：save/autostart/window 失败时保留最后有效文件设置，同时用 rollback receipt 重锚 Rust planner；只有原生补偿本身失败才进入位置恢复降级。
+- [x] REFACTOR/回归：补锁竞争和 monitor fallback 的确定性测试，完整回归与最终对抗审查均通过。
+
+### A4 进度记录（2026-08-12）
+
+- RED：生产事务审查测试先锁定环境恢复不得保存 HomeAnchor、设置文件只能在 provisional window/autostart 成功后提交、拖拽与设置必须共享 interaction-policy fence、恢复成功必须重放可见性，以及同 monitor ID 几何/DPI 变化必须重新钳制。
+- GREEN：固定拖放使用 `DropTransaction` 执行目标尺寸+位置、原子保存、内存提交；跟随拖放只保存 transient offset。设置 patch 按 window provisional → autostart provisional → atomic file commit → memory commit，失败逆序补偿且不覆盖最后有效文件。
+- 恢复：`NeedsRetry` 只有原生尺寸/位置与命中策略均确认后才清零；fixed 永远从 committed HomeAnchor 与当前几何解析，follow 从当前 desktop footing 重建并钳制；环境恢复不持久化且成功后重新应用窗口可见性。
+- 并发：Pointer Session open、DragStarted、原生拖拽采样、30Hz 计划生成到 motion submit 与 settings patch 共用 `settings_transaction` 栅栏；设置拒绝活跃 pointer/drag，旧 motion 由 window-operation generation 再次隔离。
+- 自动回归：Rust 142 项通过；`npm run typecheck`、配置、资源、Windows GNU target、`cargo fmt --check` 与 `git diff --check` 通过。设置/显示恢复/指针关闭均在等待终态窗口事务前卸载到后台；success/rollback receipt 同步 Rust planner、呈现快照和真实窗口可见性。Vitest 仍受现有 Rollup Linux 可选包缺失阻塞，未安装/升级依赖；原生 Windows 验收保留到 A7。
+
+### A5 实施计划
+
+- [x] A5.1 RED→GREEN：建立可注入时钟/RNG 的 `LivenessScheduler`，覆盖新可见会话 10 秒生命迹象、三种节奏普通微动作、隐藏/拖拽/指针/运动/完整动作抑制与旧 epoch 完成拒绝。
+- [x] A5.2 RED→GREEN：Rust 生产严格 v3 `InPlaceActionDirective` 与完成/取消观察；互动动作和文字冷却解耦，运动计划与原地动作互斥。
+- [x] A5.3 RED→GREEN：TypeScript 严格播放器只消费 Rust 指令，在动作存续时启用 rAF，静态待机只绘一次；旧 ID/epoch/sequence 安全忽略并回报关联结果。
+- [x] A5.4 资源门禁：添加至少一套身体与 bottom-center 完全稳定的专用微动作资源；生成素材若改变体型/背景/锚点则拒绝，缺失时安全静止且不得用整图 transform 兜底。
+- [x] A5.5 REFACTOR/回归：共享夹具、Rust/TS/资源回归与对抗审查通过；Windows 原生视觉验收明确留给 A7，不以 WSL 自动检查代替。
+
+### A6 气泡交付实施与 Review
+
+- [x] A6.1 RED→GREEN：SpeechEngine 只生成 offer，实际首帧确认后才提交全局/分类冷却与去重；失败、取消和超时不消耗表达预算。
+- [x] A6.2 RED→GREEN：实现 ready → prepare → native show → commit → presented → accepted → elapsed 的 Rust 权威交付状态机，覆盖替换、超时、失败、旧 ID 与渲染器重连。
+- [x] A6.3 RED→GREEN：TypeScript bubble 只消费完整 v3 快照及 commit/accepted 控制消息，不自行选文案、替换或隐藏。
+- [x] A6.4 切断旧 v2 bubble 命令/事件；窗口可见性只由 Rust delivery state 决定，renderer 重连先隐藏旧原生窗口。
+- [x] A6.5 自动回归：Rust 167 项、配置、资源和 TypeScript 类型检查通过；Vitest 因当前 WSL 缺少既有 Rollup Linux 可选包而无法启动，未安装或升级依赖。
+
+### A7 活动/说话闭环与原生验收计划（进行中，2026-08-13）
+
+- [x] A7.1 RED→GREEN：三档首次/后续走动节奏严格符合产品契约；拖放/重落脚后按首次节奏重新计时，默认最迟 90 秒出现局部 walk。
+- [x] A7.2 RED→GREEN：运动到期先提交并确认精确终点，再切 idle；planner、RuntimeCore 与原生窗口不得分叉或重复提交。
+- [x] A7.3 RED→GREEN：行为、运动、生命迹象和语料统一使用进程单调 epoch；睡眠/大时钟跳变从原生已确认位置重建 idle 并重排 ambient，不集中补发；教程释放后首句 2–4 分钟。
+- [x] A7.4 RED→GREEN：deadline 调度与命令直达替代永久 250ms 全局轮询；50ms 智能命中采样不运行领域/环境工作，环境独立 1s，静态快照仅语义变化或 30s 恢复时发送，运动更新上限 34ms（约 29.4Hz）。
+- [x] A7.5 RED→GREEN：指针、运动、微动作和气泡 `RuntimeOutcome` 共用脱敏有界诊断通道；只记录关联 ID、封闭阶段/结果码与延迟分桶，日志失败不改变业务结果。
+- [ ] A7.6 回归与发布候选：共享夹具、Rust/TS/配置/资源/Windows target/格式检查；在原生 Windows 验证 30–90 秒活动、2–4 分钟首句、8–15 分钟后续 ambient、DPI/睡眠恢复、10 分钟空闲资源和 2 小时稳定性。
+
+#### A7 自动 Review（2026-08-16）
+
+- RED：确认缺失的延迟分桶、拖放后错误使用后续节奏、休眠恢复 API、命中采样与领域循环耦合；完整 Rust 回归还发现气泡交付延迟期望和旧架构守卫两处失败。
+- GREEN：拖放/重落脚恢复首次节奏；精确运动终点在 planner 切 idle 后仍可确认；单调 epoch 从原生已应用位置恢复；教程来源显式类型化；命中、环境和领域截止时间分离；`RuntimeOutcome` 接入原有有界异步日志通道。
+- RED→GREEN 补口：Windows Vitest 首次跑出 9 个真实红测，定位到 Pointer Session ACK deadline 硬绑定 `window`、close/结束承诺链过深、原地动作播放器缺少独立 epoch 防线，以及表现测试构造了协议禁止的 motion/hidden + presented bubble。补 250ms/late ACK 精确测试和“原生 drag start 失败必须输出关联 `portFailed`”红测后实现最小修复；严格 v3 parser 未放宽。
+- 自动验证：Windows `npm run check` 完整通过（21 个测试文件、111 个用例、配置、9 个图集/2 个 WAV、类型检查与双入口 Vite 构建）；隔离 `cargo test --manifest-path src-tauri/Cargo.toml` 184/184（另含 main/doc-tests）；`x86_64-pc-windows-gnu` 条件编译、`cargo fmt --check` 与 `git diff --check` 通过。未安装或升级依赖。
+- Windows 候选：已从 `D:\H\yunwei` 使用原生 Windows Rust/MSVC 构建 `0.1.0` EXE `src-tauri\target\x86_64-pc-windows-msvc\release\yunweishou_desktop.exe` 与 NSIS `src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\云尾兽_0.1.0_x64-setup.exe`；保护式 smoke 验证 5 秒内存在可见且响应的顶层窗口、10 次第二实例交接及无新增 AppHang WER，脚本恢复原设置且不接触 `D:\H\云尾兽`。EXE SHA-256 `f0cd3bfe54516a776133b4476c4565e8877049f620b183f7d1797852a9256534`；安装包 SHA-256 `f4439eb79ed1a14e3e558112b3d498ac423436c7579a38862822d5d738d8a7eb`；两者均 `NotSigned`。
+- 2026-08-17 启动 RED→GREEN：精确 HWND 烟测先揭示 `visible:false` 的 WebView2 不运行前端，完全离屏 `show()` 仍会被挂起；改为 Rust 在权威安全位置以透明、输入抑制状态启动，首个非透明 Canvas 帧 ACK 后才恢复命中。第二红测进一步证明第二实例/M2 刷新会把未 ready 的透明 HWND 再次隐藏；现将“原生 pet 可见”与“表现可交互/bubble 可见”分成两个状态。2 次快速第二实例 + 30 秒严格烟测通过，证据 `target/windows-smoke-evidence/20260817-005211/evidence.json`，EXE SHA-256 `8858f9fc0c08d42ecd392c440bef97717540c182cb963d822698808be153fa80`。
+- 未验证：A7.6 仍不勾选。尚未人工验证真实鼠标慢拖/快拖与跨屏 DPI、30–90 秒首次活动、教程释放后 2–4 分钟首句和 8–15 分钟后续 ambient、屏幕边角气泡、睡眠恢复、10 分钟资源记录及 2 小时稳定性；自动 smoke 不能代替这些视觉/手感验收。
+
+## 活动与说话架构 Grill（2026-08-12 设计阶段记录；后续已按 A1–A7 实施）
+
+- [x] G1：只读还原拖拽、活动、说话三条端到端权威链路，并用文件/行号锁定故障点。
+- [x] G2：逐题确认“固定家园、局部活动、主动说话、互动反馈”的产品语义与优先级。
+- [x] G3：每解决一个领域术语即更新 `CONTEXT.md`；仅对难逆、非显然且存在真实权衡的决定建立 ADR。
+- [x] G4：形成可用 TDD 执行的架构修复方案；本轮 Grill 未修改运行时代码。
+
+### Grill Review
+
+- 结论：当前三个症状不是 Tauri/Canvas 双小窗口方案天然不可行；核心断点是 Rust 计划缺少连续原生窗口执行器、拖拽/智能命中没有共同会话、教程被误作全局语音门禁，以及窗口、持久化、日志副作用可能互相阻塞。
+- 领域结果：新增根级 `CONTEXT.md`，区分家园锚点、活动位置、固定/跟随模式、活动域、原地动作、互动动作、人格表达、教程进度和气泡优先级。
+- 架构结果：`docs/adr/0001` 至 `0007` 记录 Rust 窗口运动权威、Pointer Session、纯状态转换与分通道副作用、bubble 呈现确认、Rust 生命迹象调度、锚点原子提交和运行时协议 v3 同步切换。
+- 执行规格：`docs/ACTIVITY_INTERACTION_RUNTIME_REDESIGN.md` 记录现状证据、全部已确认产品参数、目标状态机、v3 载荷、资源契约、S0–S7 红绿切片、自动测试、Windows 验收、完成门槛和回滚。
+- 当时范围：该轮只有文档变化，尚未实现拖拽、活动、说话或生成微动作资源；该结论是历史设计阶段记录，后续实施与验证状态以 A1–A7 为准。
+
 ## Windows 运行故障修复（进行中，2026-08-11）
 
 ### 交互与设置可靠性修复（进行中，2026-08-11）
@@ -7,7 +207,7 @@
 - [x] I1：红测锁定 v3 `normalizedY` 权威快照可解锁设置页，且前端 patch 不接受 Rust 专属纵坐标。
 - [x] I2：红绿实现单一有序 `InputObservation` 上报队列，禁止拖拽 start/move/end 并发乱序。
 - [x] I3：红绿把拖拽状态转换与 Tauri 窗口副作用分离；锁内不得同步查询或设置窗口。
-- [ ] I4：Rust、配置、格式和 TypeScript 静态回归已通过；Vitest 被当前 WSL 缺失 Linux Rollup 可选包阻塞，Windows 新候选程序尚未构建和验收。
+- [ ] I4：Rust、配置、格式、TypeScript 与 Vitest 自动回归均已通过；Windows 新候选已构建并通过 10 次第二实例交接烟测。真实鼠标拖拽、设置交互与视觉表现仍待原生 Windows 人工复验，因此本项保持未完成。
 
 ### I1–I3 回归记录
 
@@ -28,7 +228,7 @@
 - [x] W2：先补 Windows 原子替换、禁用 autostart 幂等性与诊断文案的失败测试，再修复设置保存链路。
 - [x] W3：先补运行时锁边界与首帧就绪的失败测试，再移除持锁窗口同步查询并实现安全显示握手。
 - [x] W4：补充 Windows 安全烟测脚本；不得覆盖 `D:\\H\\云尾兽` 既有安装目录或其二进制。
-- [ ] W5：自动回归与 `x86_64-pc-windows-gnu` 条件编译已通过；原生 Windows 构建、烟测与人工复验受当前 WSL 对 `cmd.exe`/PowerShell 的权限拒绝阻塞，待在 `D:\\H\\yunwei` 执行。
+- [x] W5：自动回归、`x86_64-pc-windows-gnu` 条件编译、原生 Windows 构建与 10 次第二实例交接烟测均已通过；真实交互和长稳人工复验继续由 I4/A7.6 跟踪。
 - [x] W6：以红测修复 Windows 主线程菜单/单实例自锁；回调只投递意图，不能同步等待主线程菜单操作。
 - [x] W7：以确认式、可重试的有效首帧握手替换一次性 `bridgeReady` / `firstFrame`；禁止 1×1 或透明首帧显示窗口。
 - [ ] W8：统一所有展示入口的 readiness 门禁，并去除隐藏状态下的高频同步窗口查询和完整 Canvas 像素扫描（已完成 readiness 门禁、隐藏期降频与 64×64 Canvas 采样；窗口几何缓存/Win32 光标直读仍待独立修复）。

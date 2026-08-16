@@ -20,7 +20,15 @@ export interface RawVisibilityFact {
   visible: boolean;
 }
 
-export type RawInputFact = RawPointerFact | RawTickFact | RawVisibilityFact;
+export interface RawResolvedClickFact {
+  kind: "resolvedClick";
+  occurredAtMs: number;
+  pointerId: number;
+  xLogical: number;
+  yLogical: number;
+}
+
+export type RawInputFact = RawPointerFact | RawTickFact | RawVisibilityFact | RawResolvedClickFact;
 
 interface Point {
   pointerId: number;
@@ -50,9 +58,6 @@ interface PettingCandidate {
 export class InputObservationSampler {
   private visible = false;
   private pointerDown: Point | null = null;
-  private dragging = false;
-  private pendingDragMove: Point | null = null;
-  private lastDragPoint: Point | null = null;
   private pendingClick: PendingClick | null = null;
   private hover: HoverCandidate | null = null;
   private petting: PettingCandidate | null = null;
@@ -60,16 +65,23 @@ export class InputObservationSampler {
   observe(fact: RawInputFact): InputObservation[] {
     const occurredAtMs = normalizeTime(fact.occurredAtMs);
     if (fact.kind === "visibilityChanged") {
-      const cancelled = !fact.visible ? this.cancelActiveDrag(occurredAtMs) : [];
       this.visible = fact.visible;
       if (!fact.visible) this.reset();
-      return cancelled;
+      return [];
     }
     if (!this.visible) return [];
     if (fact.kind === "tick") return [
       ...this.flushClick(occurredAtMs),
       ...this.flushHover(occurredAtMs),
     ];
+    if (fact.kind === "resolvedClick") {
+      return this.aggregateClick({
+        pointerId: fact.pointerId,
+        x: fact.xLogical,
+        y: fact.yLogical,
+        atMs: occurredAtMs,
+      });
+    }
 
     const point = toPoint(fact);
     if (fact.kind === "pointerLeave" && !this.pointerDown) {
@@ -83,22 +95,9 @@ export class InputObservationSampler {
       this.hover = null;
       this.petting = null;
       this.pointerDown = point;
-      this.dragging = false;
-      this.lastDragPoint = null;
       return [];
     }
     if (fact.kind === "pointerMove" && this.pointerDown?.pointerId === fact.pointerId) {
-      if (!this.dragging && distance(point, this.pointerDown) >= 6) {
-        this.dragging = true;
-        this.pendingDragMove = point;
-        this.lastDragPoint = point;
-        return [{ kind: "dragStarted", occurredAtMs: this.pointerDown.atMs,
-          pointerXPhysical: this.pointerDown.x, pointerYPhysical: this.pointerDown.y }];
-      }
-      if (this.dragging) {
-        this.pendingDragMove = point;
-        this.lastDragPoint = point;
-      }
       return [];
     }
     if (fact.kind === "pointerMove" && fact.buttons === 0 && !this.pointerDown) {
@@ -109,49 +108,14 @@ export class InputObservationSampler {
       return this.observePetting(point);
     }
     if (fact.kind === "pointerCancel" && this.pointerDown?.pointerId === fact.pointerId) {
-      if (this.dragging) {
-        const observation: InputObservation = { kind: "dragEnded", occurredAtMs,
-          pointerXPhysical: fact.screenX, pointerYPhysical: fact.screenY, cancelled: true };
-        this.resetPointerGesture();
-        return [observation];
-      }
       this.resetPointerGesture();
       return [];
     }
     if (fact.kind === "pointerUp" && this.pointerDown?.pointerId === fact.pointerId) {
-      if (this.dragging) {
-        this.pointerDown = null;
-        this.dragging = false;
-        this.pendingDragMove = null;
-        return [{ kind: "dragEnded", occurredAtMs,
-          pointerXPhysical: fact.screenX, pointerYPhysical: fact.screenY, cancelled: false }];
-      }
       this.pointerDown = null;
-      if (this.pendingClick
-        && occurredAtMs <= this.pendingClick.deadlineMs
-        && distance(point, this.pendingClick.point) <= 18) {
-        const count = Math.min(this.pendingClick.count + 1, 8);
-        const startedAtMs = this.pendingClick.startedAtMs;
-        this.pendingClick = { point, startedAtMs, count, deadlineMs: occurredAtMs + 350 };
-        return [{ kind: "repeatedClick", occurredAtMs, count,
-          durationMs: Math.max(1, occurredAtMs - startedAtMs) }];
-      }
-      const previousSingle = this.pendingClick?.count === 1
-        ? [{ kind: "singleClick", occurredAtMs: this.pendingClick.point.atMs } as const]
-        : [];
-      this.pendingClick = { point, startedAtMs: occurredAtMs, count: 1,
-        deadlineMs: occurredAtMs + 350 };
-      return previousSingle;
+      return this.aggregateClick(point);
     }
     return [];
-  }
-
-  flushDragMove(): InputObservation[] {
-    if (!this.visible || !this.dragging || !this.pendingDragMove) return [];
-    const point = this.pendingDragMove;
-    this.pendingDragMove = null;
-    return [{ kind: "dragMoved", occurredAtMs: point.atMs,
-      pointerXPhysical: point.x, pointerYPhysical: point.y }];
   }
 
   nextDeadlineMs(): number | null {
@@ -167,6 +131,25 @@ export class InputObservationSampler {
     const count = this.pendingClick.count;
     this.pendingClick = null;
     return count === 1 ? [{ kind: "singleClick", occurredAtMs }] : [];
+  }
+
+  private aggregateClick(point: Point): InputObservation[] {
+    const occurredAtMs = point.atMs;
+    if (this.pendingClick
+      && occurredAtMs <= this.pendingClick.deadlineMs
+      && distance(point, this.pendingClick.point) <= 18) {
+      const count = Math.min(this.pendingClick.count + 1, 8);
+      const startedAtMs = this.pendingClick.startedAtMs;
+      this.pendingClick = { point, startedAtMs, count, deadlineMs: occurredAtMs + 350 };
+      return [{ kind: "repeatedClick", occurredAtMs, count,
+        durationMs: Math.max(1, occurredAtMs - startedAtMs) }];
+    }
+    const previousSingle = this.pendingClick?.count === 1
+      ? [{ kind: "singleClick", occurredAtMs: this.pendingClick.point.atMs } as const]
+      : [];
+    this.pendingClick = { point, startedAtMs: occurredAtMs, count: 1,
+      deadlineMs: occurredAtMs + 350 };
+    return previousSingle;
   }
 
   private flushHover(nowMs: number): InputObservation[] {
@@ -191,18 +174,8 @@ export class InputObservationSampler {
     return [{ kind: "petting", occurredAtMs: point.atMs, durationMs, pathLength }];
   }
 
-  private cancelActiveDrag(occurredAtMs: number): InputObservation[] {
-    if (!this.dragging || !this.pointerDown) return [];
-    const point = this.lastDragPoint ?? this.pointerDown;
-    return [{ kind: "dragEnded", occurredAtMs,
-      pointerXPhysical: point.x, pointerYPhysical: point.y, cancelled: true }];
-  }
-
   private resetPointerGesture(): void {
     this.pointerDown = null;
-    this.dragging = false;
-    this.pendingDragMove = null;
-    this.lastDragPoint = null;
   }
 
   private reset(): void {

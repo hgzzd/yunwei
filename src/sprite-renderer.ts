@@ -1,11 +1,32 @@
 import { animationFor, frameAtTime, frameRect } from "./animation";
-import type { RenderState, SpriteManifest } from "./pet-model";
+import type { InPlaceActionName, InPlaceActionSpec, RenderState, SpriteManifest } from "./pet-model";
+
+export interface SpriteResourceUrls {
+  required: Set<string>;
+  optional: Set<string>;
+}
+
+export function classifySpriteResourceUrls(manifest: SpriteManifest): SpriteResourceUrls {
+  const required = new Set<string>([manifest.imageUrl]);
+  const optional = new Set<string>();
+  for (const animation of Object.values(manifest.animations)) {
+    if (animation?.imageUrl) required.add(animation.imageUrl);
+  }
+  for (const animation of Object.values(manifest.inPlaceActions ?? {})) {
+    if (animation?.imageUrl && !required.has(animation.imageUrl)) optional.add(animation.imageUrl);
+  }
+  return { required, optional };
+}
+
+export function baseRendererCanStart(resources: SpriteResourceUrls, loaded: ReadonlySet<string>): boolean {
+  return [...resources.required].every((url) => loaded.has(url));
+}
 
 export class SpriteRenderer {
   private readonly images = new Map<string, HTMLImageElement>();
-  private readonly trimmedFrames = new Map<string, ReturnType<typeof frameRect>>();
   private startTime = performance.now();
   private state: RenderState = { state: "idle", facing: "right" };
+  private inPlaceAction: { name: InPlaceActionName; spec: InPlaceActionSpec; startedAtMs: number } | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -13,12 +34,10 @@ export class SpriteRenderer {
   ) {}
 
   async load(): Promise<boolean> {
-    const urls = new Set<string>([this.manifest.imageUrl]);
-    for (const animation of Object.values(this.manifest.animations)) {
-      if (animation?.imageUrl) urls.add(animation.imageUrl);
-    }
+    const resources = classifySpriteResourceUrls(this.manifest);
+    const urls = new Set([...resources.required, ...resources.optional]);
 
-    const results = await Promise.all([...urls].map(async (url) => {
+    await Promise.all([...urls].map(async (url) => {
       const image = new Image();
       image.decoding = "async";
       const loaded = new Promise<boolean>((resolve) => {
@@ -27,15 +46,50 @@ export class SpriteRenderer {
       });
       image.src = url;
       if (await loaded) this.images.set(url, image);
-      return this.images.has(url);
     }));
 
-    return results.every(Boolean);
+    return baseRendererCanStart(resources, new Set(this.images.keys()));
   }
 
   setState(next: RenderState): void {
     if (next.state !== this.state.state) this.startTime = performance.now();
     this.state = next;
+  }
+
+  inPlaceActionDuration(action: InPlaceActionName): number | null {
+    const spec = this.manifest.inPlaceActions?.[action];
+    if (!spec) return null;
+    const imageUrl = spec.imageUrl ?? this.manifest.imageUrl;
+    if (!this.images.has(imageUrl)) return null;
+    return Math.ceil(spec.frames.length / spec.fps * 1_000);
+  }
+
+  startInPlaceAction(action: InPlaceActionName, nowMs: number): boolean {
+    const spec = this.manifest.inPlaceActions?.[action];
+    if (!spec || this.inPlaceActionDuration(action) === null) return false;
+    this.inPlaceAction = { name: action, spec, startedAtMs: nowMs };
+    return true;
+  }
+
+  clearInPlaceAction(): void {
+    this.inPlaceAction = null;
+  }
+
+  visualFrameKey(nowMs: number): string {
+    const fixedAction = this.inPlaceAction;
+    const animation = fixedAction?.spec ?? animationFor(this.manifest, this.state.state);
+    const frame = frameAtTime(
+      animation,
+      nowMs - (fixedAction?.startedAtMs ?? this.startTime),
+      animation.loop ? this.state.frame : undefined,
+    );
+    return [
+      fixedAction?.name ?? this.state.state,
+      frame,
+      this.state.facing,
+      this.canvas.width,
+      this.canvas.height,
+    ].join(":");
   }
 
   resize(width: number, height: number, pixelRatio = window.devicePixelRatio || 1): void {
@@ -53,7 +107,8 @@ export class SpriteRenderer {
     const height = this.canvas.height;
     context.clearRect(0, 0, width, height);
 
-    const animation = animationFor(this.manifest, this.state.state);
+    const fixedAction = this.inPlaceAction;
+    const animation = fixedAction?.spec ?? animationFor(this.manifest, this.state.state);
     const imageUrl = animation.imageUrl ?? this.manifest.imageUrl;
     const image = this.images.get(imageUrl) ?? this.images.get(this.manifest.imageUrl);
     if (!image) {
@@ -63,7 +118,7 @@ export class SpriteRenderer {
 
     const frame = frameAtTime(
       animation,
-      now - this.startTime,
+      now - (fixedAction?.startedAtMs ?? this.startTime),
       animation.loop ? this.state.frame : undefined,
     );
     const sourceWidth = animation.frameWidth
@@ -72,7 +127,7 @@ export class SpriteRenderer {
       frameWidth: sourceWidth,
       frameHeight: animation.frameHeight ?? image.naturalHeight ?? this.manifest.frameHeight,
     });
-    const source = this.trimmedFrame(imageUrl, frame, image, cell);
+    const source = cell;
     const scale = Math.min(width / source.width, height / source.height) * 0.94;
     const destinationWidth = source.width * scale;
     const destinationHeight = source.height * scale;
@@ -100,78 +155,6 @@ export class SpriteRenderer {
     context.restore();
   }
 
-  private trimmedFrame(
-    imageUrl: string,
-    frame: number,
-    image: HTMLImageElement,
-    source: ReturnType<typeof frameRect>,
-  ): ReturnType<typeof frameRect> {
-    const key = `${imageUrl}:${frame}`;
-    const cached = this.trimmedFrames.get(key);
-    if (cached) return cached;
-    const trimmed = trimTransparentPixels(image, source);
-    this.trimmedFrames.set(key, trimmed);
-    return trimmed;
-  }
-}
-
-function trimTransparentPixels(
-  image: HTMLImageElement,
-  source: ReturnType<typeof frameRect>,
-): ReturnType<typeof frameRect> {
-  const sampleWidth = Math.max(1, Math.ceil(source.width));
-  const sampleHeight = Math.max(1, Math.ceil(source.height));
-  const sample = document.createElement("canvas");
-  sample.width = sampleWidth;
-  sample.height = sampleHeight;
-  const context = sample.getContext("2d", { willReadFrequently: true });
-  if (!context) return source;
-
-  try {
-    context.drawImage(
-      image,
-      source.x,
-      source.y,
-      source.width,
-      source.height,
-      0,
-      0,
-      sampleWidth,
-      sampleHeight,
-    );
-    const pixels = context.getImageData(0, 0, sampleWidth, sampleHeight).data;
-    let minX = sampleWidth;
-    let minY = sampleHeight;
-    let maxX = -1;
-    let maxY = -1;
-    for (let y = 0; y < sampleHeight; y += 1) {
-      for (let x = 0; x < sampleWidth; x += 1) {
-        if (pixels[(y * sampleWidth + x) * 4 + 3] <= 8) continue;
-        minX = Math.min(minX, x);
-        minY = Math.min(minY, y);
-        maxX = Math.max(maxX, x);
-        maxY = Math.max(maxY, y);
-      }
-    }
-    if (maxX < minX || maxY < minY) return source;
-
-    const padding = 6;
-    minX = Math.max(0, minX - padding);
-    minY = Math.max(0, minY - padding);
-    maxX = Math.min(sampleWidth - 1, maxX + padding);
-    maxY = Math.min(sampleHeight - 1, maxY + padding);
-    const scaleX = source.width / sampleWidth;
-    const scaleY = source.height / sampleHeight;
-    return {
-      x: source.x + minX * scaleX,
-      y: source.y + minY * scaleY,
-      width: (maxX - minX + 1) * scaleX,
-      height: (maxY - minY + 1) * scaleY,
-    };
-  } catch (error) {
-    console.warn("[yunwei] 图集透明区裁切失败，将按原始帧绘制。", error);
-    return source;
-  }
 }
 
 function drawFallbackPet(

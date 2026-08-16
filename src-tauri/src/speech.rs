@@ -3,8 +3,11 @@ pub use crate::model::{
 };
 use crate::model::{SpeechFrequency, PROTOCOL_VERSION};
 const GLOBAL_COOLDOWN_MS: u64 = 12_000;
+const FIRST_AMBIENT_MIN_INTERVAL_MS: u64 = 2 * 60 * 1_000;
+const FIRST_AMBIENT_INTERVAL_SPAN_MS: u64 = 2 * 60 * 1_000;
 const AMBIENT_MIN_INTERVAL_MS: u64 = 8 * 60 * 1_000;
 const AMBIENT_INTERVAL_SPAN_MS: u64 = 7 * 60 * 1_000;
+const AMBIENT_RETRY_MS: u64 = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivityState {
@@ -46,12 +49,10 @@ impl SpeechContext {
     }
 
     fn permits(self, stimulus: SpeechStimulus) -> bool {
-        if self.tutorial_visible
-            || matches!(
-                self.activity,
-                ActivityState::Hidden | ActivityState::EnvironmentSuppressed
-            )
-        {
+        if matches!(
+            self.activity,
+            ActivityState::Hidden | ActivityState::EnvironmentSuppressed
+        ) {
             return false;
         }
         match stimulus {
@@ -124,13 +125,22 @@ struct Line {
     cooldown_ms: u64,
 }
 
+#[derive(Clone)]
+struct PendingOffer {
+    directive: BubbleDirective,
+    line_id: &'static str,
+}
+
 pub struct SpeechEngine<R> {
     rng: R,
     next_id: u64,
     next_sequence: u64,
+    pending_offer: Option<PendingOffer>,
     active: Option<BubbleDirective>,
+    active_presented_at_ms: Option<u64>,
     last_global_ms: Option<u64>,
     next_ambient_ms: u64,
+    tutorial_release_pending: bool,
     frequency: SpeechFrequency,
     // Kept bounded because this is a long-running desktop process.
     recent_lines: Vec<&'static str>,
@@ -149,9 +159,12 @@ impl<R: SpeechRng> SpeechEngine<R> {
             rng,
             next_id: 1,
             next_sequence: 1,
+            pending_offer: None,
             active: None,
+            active_presented_at_ms: None,
             last_global_ms: None,
             next_ambient_ms,
+            tutorial_release_pending: false,
             frequency,
             recent_lines: Vec::new(),
             line_last_used: Vec::new(),
@@ -165,20 +178,29 @@ impl<R: SpeechRng> SpeechEngine<R> {
         context: SpeechContext,
         stimulus: SpeechStimulus,
     ) -> SpeechEffect {
-        if matches!(stimulus, SpeechStimulus::AmbientTick)
-            && (self.frequency == SpeechFrequency::Quiet || now_ms < self.next_ambient_ms)
-        {
+        let ambient_due = matches!(stimulus, SpeechStimulus::AmbientTick)
+            && self.frequency != SpeechFrequency::Quiet
+            && now_ms >= self.next_ambient_ms;
+        if matches!(stimulus, SpeechStimulus::AmbientTick) && !ambient_due {
             return SpeechEffect::None;
         }
-        if matches!(stimulus, SpeechStimulus::AmbientTick) {
-            self.next_ambient_ms = next_ambient_at(&mut self.rng, now_ms, self.frequency);
+        if ambient_due {
+            self.next_ambient_ms = if matches!(
+                context.activity,
+                ActivityState::Hidden | ActivityState::EnvironmentSuppressed
+            ) {
+                next_ambient_at(&mut self.rng, now_ms, self.frequency)
+            } else {
+                now_ms.saturating_add(AMBIENT_RETRY_MS)
+            };
         }
         if matches!(
             context.activity,
             ActivityState::Hidden | ActivityState::EnvironmentSuppressed
-        ) || context.tutorial_visible
-        {
+        ) {
+            self.pending_offer = None;
             if let Some(active) = self.active.take() {
+                self.active_presented_at_ms = None;
                 return SpeechEffect::Hide {
                     sequence: active.sequence,
                     id: active.id,
@@ -196,6 +218,7 @@ impl<R: SpeechRng> SpeechEngine<R> {
                 .is_some_and(|active| active.sequence == sequence && active.id == id)
             {
                 self.active = None;
+                self.active_presented_at_ms = None;
             }
             return SpeechEffect::None;
         }
@@ -247,36 +270,116 @@ impl<R: SpeechRng> SpeechEngine<R> {
         };
         self.next_sequence = self.next_sequence.saturating_add(1);
         self.next_id = self.next_id.saturating_add(1);
+        self.pending_offer = Some(PendingOffer {
+            directive: directive.clone(),
+            line_id: line.id,
+        });
+        if directive.category == SpeechCategory::Ambient {
+            self.next_ambient_ms = u64::MAX;
+        }
+        SpeechEffect::Show(directive)
+    }
+
+    /// Commits policy state only after the bubble renderer has actually
+    /// presented the offered directive. Unknown or aborted IDs are harmless.
+    pub fn commit_presented(&mut self, id: u64, now_ms: u64) -> bool {
+        if self
+            .pending_offer
+            .as_ref()
+            .is_none_or(|offer| offer.directive.id != id)
+        {
+            return false;
+        }
+        let offer = self.pending_offer.take().expect("matching offer exists");
+
+        if offer.directive.category == SpeechCategory::Ambient {
+            self.next_ambient_ms = next_ambient_at(&mut self.rng, now_ms, self.frequency);
+        }
+
         self.last_global_ms = Some(now_ms);
-        self.category_last_ms[category_index(category)] = Some(now_ms);
-        self.recent_lines.push(line.id);
+        self.category_last_ms[category_index(offer.directive.category)] = Some(now_ms);
+        self.recent_lines.push(offer.line_id);
         if self.recent_lines.len() > 32 {
             self.recent_lines.remove(0);
         }
         if let Some((_, used_at)) = self
             .line_last_used
             .iter_mut()
-            .find(|(line_id, _)| *line_id == line.id)
+            .find(|(line_id, _)| *line_id == offer.line_id)
         {
             *used_at = now_ms;
         } else {
-            self.line_last_used.push((line.id, now_ms));
+            self.line_last_used.push((offer.line_id, now_ms));
         }
-        self.active = Some(directive.clone());
-        SpeechEffect::Show(directive)
+        self.active = Some(offer.directive);
+        self.active_presented_at_ms = Some(now_ms);
+        true
+    }
+
+    /// Releases an offer that never reached the screen without consuming any
+    /// global, category, or per-line policy budget.
+    pub fn abort_delivery(&mut self, id: u64, now_ms: u64) {
+        if self
+            .pending_offer
+            .as_ref()
+            .is_some_and(|offer| offer.directive.id == id)
+        {
+            let offer = self.pending_offer.take().expect("matching offer exists");
+            if offer.directive.category == SpeechCategory::Ambient {
+                self.next_ambient_ms = if self.frequency == SpeechFrequency::Quiet {
+                    u64::MAX
+                } else {
+                    now_ms.saturating_add(AMBIENT_RETRY_MS)
+                };
+            }
+        }
     }
 
     pub fn current(&mut self, now_ms: u64) -> Option<&BubbleDirective> {
         if self.active.as_ref().is_some_and(|directive| {
-            now_ms >= directive.issued_at_ms.saturating_add(directive.duration_ms)
+            self.active_presented_at_ms.is_some_and(|presented_at| {
+                now_ms >= presented_at.saturating_add(directive.duration_ms)
+            })
         }) {
             self.active = None;
+            self.active_presented_at_ms = None;
         }
         self.active.as_ref()
     }
 
     pub fn next_ambient_ms(&self) -> u64 {
         self.next_ambient_ms
+    }
+
+    /// Starts a fresh visible lifetime. The runtime owns visibility and tells
+    /// the policy whether a tutorial opportunity must release first.
+    pub fn begin_visible_session(&mut self, now_ms: u64, tutorial_pending: bool) {
+        self.tutorial_release_pending = tutorial_pending;
+        self.next_ambient_ms = if tutorial_pending {
+            u64::MAX
+        } else {
+            first_ambient_at(&mut self.rng, now_ms, self.frequency)
+        };
+    }
+
+    /// Releases the one tutorial opportunity associated with the current
+    /// visible lifetime. Duplicate close/failure observations are idempotent.
+    pub fn release_tutorial_opportunity(&mut self, now_ms: u64) {
+        if !self.tutorial_release_pending {
+            return;
+        }
+        self.tutorial_release_pending = false;
+        self.next_ambient_ms = first_ambient_at(&mut self.rng, now_ms, self.frequency);
+    }
+
+    /// Rearms from the resumed clock origin so an overdue pre-sleep deadline
+    /// can never be delivered as a catch-up burst.
+    pub fn recover_from_clock_discontinuity(&mut self, now_ms: u64) {
+        self.next_ambient_ms = if self.tutorial_release_pending {
+            u64::MAX
+        } else {
+            first_ambient_at(&mut self.rng, now_ms, self.frequency)
+        };
     }
 
     pub fn has_active(&self) -> bool {
@@ -286,7 +389,16 @@ impl<R: SpeechRng> SpeechEngine<R> {
     pub fn set_frequency(&mut self, frequency: SpeechFrequency, now_ms: u64) {
         if self.frequency != frequency {
             self.frequency = frequency;
-            self.next_ambient_ms = next_ambient_at(&mut self.rng, now_ms, frequency);
+            self.next_ambient_ms = if self
+                .pending_offer
+                .as_ref()
+                .is_some_and(|offer| offer.directive.category == SpeechCategory::Ambient)
+                || self.tutorial_release_pending
+            {
+                u64::MAX
+            } else {
+                next_ambient_at(&mut self.rng, now_ms, frequency)
+            };
         }
     }
 }
@@ -300,6 +412,16 @@ fn next_ambient_at(rng: &mut impl SpeechRng, now_ms: u64, frequency: SpeechFrequ
     now_ms
         .saturating_add(minimum)
         .saturating_add(rng.next_u64() % (span + 1))
+}
+
+fn first_ambient_at(rng: &mut impl SpeechRng, now_ms: u64, frequency: SpeechFrequency) -> u64 {
+    match frequency {
+        SpeechFrequency::Quiet => u64::MAX,
+        SpeechFrequency::Reduced => next_ambient_at(rng, now_ms, frequency),
+        SpeechFrequency::Default => now_ms
+            .saturating_add(FIRST_AMBIENT_MIN_INTERVAL_MS)
+            .saturating_add(rng.next_u64() % (FIRST_AMBIENT_INTERVAL_SPAN_MS + 1)),
+    }
 }
 
 fn choose_weighted(rng: &mut impl SpeechRng, candidates: &[Line]) -> Option<Line> {
@@ -540,7 +662,6 @@ mod tests {
         for context in [
             SpeechContext::hidden(ActivityState::Idle),
             SpeechContext::environment_suppressed(ActivityState::Idle),
-            SpeechContext::tutorial(ActivityState::Idle),
         ] {
             let mut suppressed_engine = SpeechEngine::new(SequenceRng::new([0]), 0);
             assert_eq!(
@@ -548,6 +669,99 @@ mod tests {
                 SpeechEffect::None
             );
         }
+    }
+
+    #[test]
+    fn tutorial_is_display_priority_not_a_speech_offer_gate() {
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0]), 0);
+
+        assert!(matches!(
+            engine.react(
+                1_000,
+                SpeechContext::tutorial(ActivityState::Idle),
+                SpeechStimulus::SingleClick,
+            ),
+            SpeechEffect::Show(_)
+        ));
+        assert!(!engine.has_active(), "an offer is not yet presented");
+    }
+
+    #[test]
+    fn offer_does_not_consume_cooldowns_or_dedup_until_presented() {
+        let context = SpeechContext::available(ActivityState::Idle);
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0, 0]), 0);
+
+        let SpeechEffect::Show(first) = engine.react(1_000, context, SpeechStimulus::SingleClick)
+        else {
+            panic!("first offer expected");
+        };
+        assert!(!engine.has_active());
+
+        engine.abort_delivery(first.id, 1_001);
+        let SpeechEffect::Show(retry) = engine.react(1_001, context, SpeechStimulus::SingleClick)
+        else {
+            panic!("aborted offer must not consume global/category/line cooldowns");
+        };
+        assert_ne!(retry.id, first.id);
+
+        assert!(engine.commit_presented(retry.id, 2_000));
+        assert!(engine.has_active());
+        assert_eq!(
+            engine.react(13_999, context, SpeechStimulus::Petting),
+            SpeechEffect::None,
+            "the global cooldown begins at actual presentation time"
+        );
+    }
+
+    #[test]
+    fn abort_and_unknown_commit_never_change_presented_state() {
+        let context = SpeechContext::available(ActivityState::Idle);
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0]), 0);
+        let SpeechEffect::Show(offer) = engine.react(1_000, context, SpeechStimulus::SingleClick)
+        else {
+            panic!("offer expected");
+        };
+
+        assert!(!engine.commit_presented(offer.id + 100, 1_100));
+        engine.abort_delivery(offer.id, 1_100);
+        assert!(!engine.commit_presented(offer.id, 1_200));
+        assert!(!engine.has_active());
+    }
+
+    #[test]
+    fn active_lifetime_begins_at_presentation_not_offer_time() {
+        let context = SpeechContext::available(ActivityState::Idle);
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0]), 0);
+        let SpeechEffect::Show(offer) = engine.react(1_000, context, SpeechStimulus::SingleClick)
+        else {
+            panic!("offer expected");
+        };
+
+        assert!(engine.commit_presented(offer.id, 10_000));
+        assert_eq!(engine.current(11_000), Some(&offer));
+        assert_eq!(engine.current(13_000), None);
+    }
+
+    #[test]
+    fn environment_suppression_invalidates_an_unpresented_offer() {
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0]), 0);
+        let SpeechEffect::Show(offer) = engine.react(
+            1_000,
+            SpeechContext::available(ActivityState::Idle),
+            SpeechStimulus::SingleClick,
+        ) else {
+            panic!("offer expected");
+        };
+
+        assert_eq!(
+            engine.react(
+                1_001,
+                SpeechContext::hidden(ActivityState::Idle),
+                SpeechStimulus::ContextChanged,
+            ),
+            SpeechEffect::None
+        );
+        assert!(!engine.commit_presented(offer.id, 1_002));
     }
 
     #[test]
@@ -578,19 +792,21 @@ mod tests {
         let context = SpeechContext::available(ActivityState::Idle);
         let mut engine = SpeechEngine::new(SequenceRng::new([0, 0, 0, 0]), 0);
 
-        assert!(matches!(
-            engine.react(1_000, context, SpeechStimulus::SingleClick),
-            SpeechEffect::Show(_)
-        ));
+        let SpeechEffect::Show(first) = engine.react(1_000, context, SpeechStimulus::SingleClick)
+        else {
+            panic!("first click offer expected");
+        };
+        assert!(engine.commit_presented(first.id, 1_000));
         assert_eq!(
             engine.react(13_000, context, SpeechStimulus::RepeatedClick),
             SpeechEffect::None,
             "the shared click category cooldown cannot be bypassed"
         );
-        assert!(matches!(
-            engine.react(21_001, context, SpeechStimulus::SingleClick),
-            SpeechEffect::Show(_)
-        ));
+        let SpeechEffect::Show(second) = engine.react(21_001, context, SpeechStimulus::SingleClick)
+        else {
+            panic!("second click offer expected");
+        };
+        assert!(engine.commit_presented(second.id, 21_001));
         let SpeechEffect::Show(fallback) =
             engine.react(41_002, context, SpeechStimulus::SingleClick)
         else {
@@ -674,14 +890,14 @@ mod tests {
                 }
                 "global-cooldown-rejected" => {
                     let mut engine = SpeechEngine::new(SequenceRng::new([0, 0]), 0);
-                    assert!(matches!(
-                        engine.react(
-                            1_000,
-                            SpeechContext::available(ActivityState::Idle),
-                            SpeechStimulus::SingleClick,
-                        ),
-                        SpeechEffect::Show(_)
-                    ));
+                    let SpeechEffect::Show(first) = engine.react(
+                        1_000,
+                        SpeechContext::available(ActivityState::Idle),
+                        SpeechStimulus::SingleClick,
+                    ) else {
+                        panic!("first offer expected");
+                    };
+                    assert!(engine.commit_presented(first.id, 1_000));
                     assert_eq!(
                         engine.react(
                             now_ms,
@@ -730,14 +946,14 @@ mod tests {
     #[test]
     fn repeated_drag_and_ambient_share_the_low_disturbance_global_limit() {
         let mut engine = SpeechEngine::new(SequenceRng::new([0, 0, 0, 0]), 0);
-        assert!(matches!(
-            engine.react(
-                475_000,
-                SpeechContext::available(ActivityState::Idle),
-                SpeechStimulus::RepeatedClick,
-            ),
-            SpeechEffect::Show(_)
-        ));
+        let SpeechEffect::Show(first) = engine.react(
+            475_000,
+            SpeechContext::available(ActivityState::Idle),
+            SpeechStimulus::RepeatedClick,
+        ) else {
+            panic!("repeated-click offer expected");
+        };
+        assert!(engine.commit_presented(first.id, 475_000));
         assert_eq!(
             engine.react(
                 480_000,
@@ -803,6 +1019,130 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_session_without_tutorial_schedules_its_first_ambient_in_two_to_four_minutes() {
+        let mut earliest = SpeechEngine::new(SequenceRng::new([0, 0]), 10_000);
+        earliest.begin_visible_session(20_000, false);
+        assert_eq!(earliest.next_ambient_ms(), 140_000);
+
+        let mut latest = SpeechEngine::new(SequenceRng::new([0, 120_000]), 10_000);
+        latest.begin_visible_session(20_000, false);
+        assert_eq!(latest.next_ambient_ms(), 260_000);
+    }
+
+    #[test]
+    fn first_ambient_due_during_a_walk_retries_until_presented_before_using_regular_cadence() {
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0, 0, 0]), 0);
+        engine.begin_visible_session(10_000, false);
+        assert_eq!(engine.next_ambient_ms(), 130_000);
+
+        assert_eq!(
+            engine.react(
+                130_000,
+                SpeechContext::available(ActivityState::Moving),
+                SpeechStimulus::AmbientTick,
+            ),
+            SpeechEffect::None
+        );
+        assert_eq!(
+            engine.next_ambient_ms(),
+            131_000,
+            "a transient walk must not discard the first ambient for 8-15 minutes"
+        );
+
+        let SpeechEffect::Show(offer) = engine.react(
+            131_000,
+            SpeechContext::available(ActivityState::Idle),
+            SpeechStimulus::AmbientTick,
+        ) else {
+            panic!("the due ambient should retry as soon as the pet is idle");
+        };
+        assert_eq!(
+            engine.next_ambient_ms(),
+            u64::MAX,
+            "an offered ambient must not start the next cadence before presentation"
+        );
+        assert!(engine.commit_presented(offer.id, 131_100));
+        assert_eq!(engine.next_ambient_ms(), 611_100);
+    }
+
+    #[test]
+    fn tutorial_release_starts_the_first_ambient_clock_once() {
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0, 120_000]), 10_000);
+        engine.begin_visible_session(20_000, true);
+        assert_eq!(engine.next_ambient_ms(), u64::MAX);
+
+        engine.release_tutorial_opportunity(30_000);
+        assert_eq!(engine.next_ambient_ms(), 150_000);
+
+        engine.release_tutorial_opportunity(60_000);
+        assert_eq!(
+            engine.next_ambient_ms(),
+            150_000,
+            "a duplicate close/failure notification cannot postpone the first line"
+        );
+    }
+
+    #[test]
+    fn frequency_change_cannot_bypass_a_pending_tutorial_release() {
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0]), 0);
+        engine.begin_visible_session(10_000, true);
+
+        engine.set_frequency(SpeechFrequency::Reduced, 20_000);
+        assert_eq!(engine.next_ambient_ms(), u64::MAX);
+
+        engine.release_tutorial_opportunity(30_000);
+        assert_eq!(engine.next_ambient_ms(), 990_000);
+    }
+
+    #[test]
+    fn clock_discontinuity_drops_the_old_deadline_instead_of_catching_up() {
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0, 0]), 0);
+        engine.begin_visible_session(10_000, false);
+        assert_eq!(engine.next_ambient_ms(), 130_000);
+
+        engine.recover_from_clock_discontinuity(600_000);
+        assert_eq!(engine.next_ambient_ms(), 720_000);
+        assert_eq!(
+            engine.react(
+                600_000,
+                SpeechContext::available(ActivityState::Idle),
+                SpeechStimulus::AmbientTick,
+            ),
+            SpeechEffect::None,
+            "resume must not burst the ambient that became overdue during sleep"
+        );
+    }
+
+    #[test]
+    fn clock_discontinuity_does_not_release_a_pending_tutorial_opportunity() {
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0]), 0);
+        engine.begin_visible_session(10_000, true);
+
+        engine.recover_from_clock_discontinuity(600_000);
+        assert_eq!(engine.next_ambient_ms(), u64::MAX);
+
+        engine.release_tutorial_opportunity(610_000);
+        assert_eq!(engine.next_ambient_ms(), 730_000);
+    }
+
+    #[test]
+    fn after_the_first_visible_session_ambient_the_regular_clock_is_eight_to_fifteen_minutes() {
+        let mut engine = SpeechEngine::new(SequenceRng::new([0, 0, 0, 420_000]), 0);
+        engine.begin_visible_session(10_000, false);
+
+        let SpeechEffect::Show(offer) = engine.react(
+            130_000,
+            SpeechContext::available(ActivityState::Idle),
+            SpeechStimulus::AmbientTick,
+        ) else {
+            panic!("first ambient offer expected");
+        };
+        assert_eq!(engine.next_ambient_ms(), u64::MAX);
+        assert!(engine.commit_presented(offer.id, 130_100));
+        assert_eq!(engine.next_ambient_ms(), 1_030_100);
+    }
+
+    #[test]
     fn stale_expiry_cannot_hide_replacement_and_hidden_context_clears_active() {
         let mut engine = SpeechEngine::new(SequenceRng::new([0, 0, 0]), 0);
         let SpeechEffect::Show(first) = engine.react(
@@ -812,6 +1152,7 @@ mod tests {
         ) else {
             panic!("first directive expected");
         };
+        assert!(engine.commit_presented(first.id, 1_000));
         let SpeechEffect::Show(second) = engine.react(
             13_000,
             SpeechContext::available(ActivityState::Idle),
@@ -819,6 +1160,7 @@ mod tests {
         ) else {
             panic!("replacement directive expected");
         };
+        assert!(engine.commit_presented(second.id, 13_000));
 
         assert_eq!(
             engine.react(
@@ -857,6 +1199,7 @@ mod tests {
         ) else {
             panic!("directive expected");
         };
+        assert!(engine.commit_presented(current.id, 1_000));
         assert_eq!(
             engine.react(
                 2_000,

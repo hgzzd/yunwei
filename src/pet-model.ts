@@ -41,10 +41,7 @@ export type InputObservation =
   | { kind: "singleClick"; occurredAtMs: number }
   | { kind: "repeatedClick"; occurredAtMs: number; count: number; durationMs: number }
   | { kind: "hover"; occurredAtMs: number; durationMs: number }
-  | { kind: "petting"; occurredAtMs: number; durationMs: number; pathLength: number }
-  | { kind: "dragStarted"; occurredAtMs: number; pointerXPhysical: number; pointerYPhysical: number }
-  | { kind: "dragMoved"; occurredAtMs: number; pointerXPhysical: number; pointerYPhysical: number }
-  | { kind: "dragEnded"; occurredAtMs: number; pointerXPhysical: number; pointerYPhysical: number; cancelled: boolean };
+  | { kind: "petting"; occurredAtMs: number; durationMs: number; pathLength: number };
 export interface AnimationObservation { protocolVersion: 2; planId: number; phase: PresentationPhase; }
 export interface RendererReadyObservation {
   protocolVersion: 2;
@@ -65,11 +62,32 @@ export interface AnimationSpec {
   frameHeight?: number;
 }
 
+export type InPlaceActionName = "blink" | "breath" | "earFlick" | "tailFlick" | "headTilt"
+  | "earsBack" | "relax" | "held" | "stretch" | "sit" | "shortSleep";
+export type InPlaceActionPlayback = "oneShot" | "held";
+export type InPlaceActionInterruption = "higherPriority" | "pointerSessionEnd";
+export interface SpriteAnchorPoint {
+  x: number;
+  y: number;
+}
+export interface InPlaceActionDurationBounds {
+  minMs: number;
+  maxMs: number;
+}
+export interface InPlaceActionSpec extends AnimationSpec {
+  anchor: "bottomCenter";
+  anchorPoint: SpriteAnchorPoint;
+  playback: InPlaceActionPlayback;
+  interruption: InPlaceActionInterruption;
+  durationBounds: InPlaceActionDurationBounds;
+}
+
 export interface SpriteManifest {
   imageUrl: string;
   frameWidth: number;
   frameHeight: number;
   animations: Record<PetState, AnimationSpec>;
+  inPlaceActions?: Partial<Record<InPlaceActionName, InPlaceActionSpec>>;
 }
 
 export interface RenderState {
@@ -88,34 +106,6 @@ export interface PetSettings {
   tutorialStep: number;
 }
 
-export interface TutorialBubbleDirective {
-  protocolVersion: 2;
-  sequence: number;
-  id: number;
-  visible: boolean;
-  text: string | null;
-}
-
-export const BUBBLE_CATEGORIES = ["greeting", "click", "petting", "drag", "ambient"] as const;
-export type BubbleCategory = (typeof BUBBLE_CATEGORIES)[number];
-export type BubbleReplacePolicy = "replaceCurrent" | "onlyIfVacant";
-export interface BubbleDirective {
-  protocolVersion: 2;
-  sequence: number;
-  id: number;
-  category: BubbleCategory;
-  text: string;
-  anchor: "abovePet";
-  issuedAtMs: number;
-  durationMs: number;
-  replacePolicy: BubbleReplacePolicy;
-}
-export interface BubbleExpiredObservation {
-  protocolVersion: 2;
-  sequence: number;
-  id: number;
-  kind: "expired";
-}
 
 const STATE_ALIASES: Readonly<Record<string, PetState>> = {
   walk: "walking",
@@ -156,40 +146,6 @@ export function normalizeRenderState(payload: unknown): RenderState {
     facing: normalizeFacing(record.facing),
     ...(frame === undefined ? {} : { frame }),
   };
-}
-
-export function parseTutorialBubbleDirective(value: unknown): TutorialBubbleDirective | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as Record<string, unknown>;
-  if (v.protocolVersion !== PROTOCOL_VERSION || !positiveInteger(v.sequence) || !positiveInteger(v.id)
-    || typeof v.visible !== "boolean" || (v.text !== null && typeof v.text !== "string")) return null;
-  if (!hasOnlyKeys(v, ["protocolVersion", "sequence", "id", "visible", "text"])) return null;
-  const text = typeof v.text === "string" ? v.text.trim() : null;
-  if ((v.visible && !text) || (!v.visible && text !== null)) return null;
-  return { protocolVersion: PROTOCOL_VERSION, sequence: v.sequence, id: v.id, visible: v.visible, text };
-}
-
-export function parseBubbleDirective(value: unknown): BubbleDirective | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as Record<string, unknown>;
-  if (!hasOnlyKeys(v, ["protocolVersion", "sequence", "id", "category", "text", "anchor", "issuedAtMs", "durationMs", "replacePolicy"])) return null;
-  if (v.protocolVersion !== PROTOCOL_VERSION || !positiveInteger(v.sequence) || !positiveInteger(v.id)
-    || !(BUBBLE_CATEGORIES as readonly unknown[]).includes(v.category)
-    || typeof v.text !== "string" || Array.from(v.text.trim()).length < 1 || Array.from(v.text.trim()).length > 120
-    || v.anchor !== "abovePet" || !nonNegativeSafeInteger(v.issuedAtMs)
-    || !positiveSafeInteger(v.durationMs) || v.durationMs < 1_000 || v.durationMs > 10_000
-    || (v.replacePolicy !== "replaceCurrent" && v.replacePolicy !== "onlyIfVacant")) return null;
-  return { protocolVersion: PROTOCOL_VERSION, sequence: v.sequence, id: v.id, category: v.category as BubbleCategory,
-    text: v.text.trim(), anchor: "abovePet", issuedAtMs: v.issuedAtMs, durationMs: v.durationMs, replacePolicy: v.replacePolicy };
-}
-
-export function parseBubbleExpiredObservation(value: unknown): BubbleExpiredObservation | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as Record<string, unknown>;
-  return hasOnlyKeys(v, ["protocolVersion", "sequence", "id", "kind"])
-    && v.protocolVersion === PROTOCOL_VERSION && positiveInteger(v.sequence) && positiveInteger(v.id) && v.kind === "expired"
-    ? { protocolVersion: PROTOCOL_VERSION, sequence: v.sequence, id: v.id, kind: "expired" }
-    : null;
 }
 
 export function parseMotionPlan(value: unknown): MotionPlan | null {
@@ -256,19 +212,6 @@ export function parseInputObservation(value: unknown): InputObservation | null {
       && nonNegativeSafeInteger(v.occurredAtMs) && positiveSafeInteger(v.durationMs)
       && typeof v.pathLength === "number" && Number.isFinite(v.pathLength) && v.pathLength > 0
       ? { kind: "petting", occurredAtMs: v.occurredAtMs, durationMs: v.durationMs, pathLength: v.pathLength }
-      : null;
-  }
-  if (v.kind === "dragStarted" || v.kind === "dragMoved") {
-    return hasOnlyKeys(v, ["kind", "occurredAtMs", "pointerXPhysical", "pointerYPhysical"])
-      && nonNegativeSafeInteger(v.occurredAtMs) && finiteNumber(v.pointerXPhysical) && finiteNumber(v.pointerYPhysical)
-      ? { kind: v.kind, occurredAtMs: v.occurredAtMs, pointerXPhysical: v.pointerXPhysical, pointerYPhysical: v.pointerYPhysical }
-      : null;
-  }
-  if (v.kind === "dragEnded") {
-    return hasOnlyKeys(v, ["kind", "occurredAtMs", "pointerXPhysical", "pointerYPhysical", "cancelled"])
-      && nonNegativeSafeInteger(v.occurredAtMs) && finiteNumber(v.pointerXPhysical) && finiteNumber(v.pointerYPhysical)
-      && typeof v.cancelled === "boolean"
-      ? { kind: v.kind, occurredAtMs: v.occurredAtMs, pointerXPhysical: v.pointerXPhysical, pointerYPhysical: v.pointerYPhysical, cancelled: v.cancelled }
       : null;
   }
   return null;
@@ -338,7 +281,6 @@ function parseArc(value: unknown, monitorId: string, durationMs: number): Motion
 function positiveInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0; }
 function nonNegativeSafeInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
 function positiveSafeInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0; }
-function finiteNumber(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value); }
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }

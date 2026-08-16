@@ -22,6 +22,7 @@ pub struct SettingsLoad {
     pub recovery: SettingsRecovery,
 }
 
+#[derive(Clone)]
 pub struct SettingsStore {
     path: PathBuf,
 }
@@ -88,6 +89,18 @@ impl SettingsStore {
     where
         F: FnOnce(&Path, &Path) -> io::Result<()>,
     {
+        if settings.legacy_window_position.is_some() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "legacy window position requires monitor-aware home-anchor migration",
+            ));
+        }
+        if settings.future_schema_version.is_some() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "future settings schema is read-only to this application version",
+            ));
+        }
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -218,15 +231,49 @@ mod tests {
         let loaded = store.load().unwrap();
         assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
         assert_eq!(loaded.scale, PetScale::Large);
-        assert_eq!(loaded.safe_position.normalized_x, 1.0);
+        assert_eq!(loaded.home_anchor.normalized_anchor_x, 0.86);
+        assert!(loaded.legacy_window_position.is_some());
         assert_eq!(loaded.tutorial_step, 3);
-        store.save(&loaded).unwrap();
-        assert_eq!(store.load().unwrap(), loaded);
+        let error = store.save(&loaded).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
         let _ = fs::remove_file(store.path);
     }
 
     #[test]
-    fn v1_settings_migrate_to_v3_and_unknown_fields_are_ignored() {
+    fn pending_monitor_aware_migration_cannot_be_serialized_as_a_default_home() {
+        let store = temporary_store("pending-home-migration");
+        let mut settings = PetSettings::default();
+        settings.legacy_window_position = Some(crate::model::LegacyWindowPosition {
+            monitor_id: Some("secondary".into()),
+            normalized_x: 0.25,
+            normalized_y: 0.75,
+        });
+
+        let error = store.save(&settings).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(!store.path.exists());
+    }
+
+    #[test]
+    fn future_schema_is_never_overwritten_by_this_older_binary() {
+        let store = temporary_store("future-schema");
+        fs::write(
+            &store.path,
+            br#"{"schemaVersion":5,"soundEnabled":true,"futureField":"keep-me"}"#,
+        )
+        .unwrap();
+        let before = fs::read(&store.path).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.future_schema_version, Some(5));
+
+        let error = store.save(&loaded).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        let _ = fs::remove_file(store.path);
+    }
+
+    #[test]
+    fn v1_settings_are_loaded_as_an_explicit_pending_v4_anchor_migration() {
         let store = temporary_store("v1-migration");
         fs::write(
             &store.path,
@@ -238,11 +285,22 @@ mod tests {
         assert_eq!(loaded.recovery, SettingsRecovery::MigratedLegacy);
         assert_eq!(loaded.settings.schema_version, SETTINGS_SCHEMA_VERSION);
         assert_eq!(
-            loaded.settings.safe_position.monitor_id.as_deref(),
+            loaded
+                .settings
+                .legacy_window_position
+                .as_ref()
+                .and_then(|legacy| legacy.monitor_id.as_deref()),
             Some("legacy")
         );
-        assert_eq!(loaded.settings.safe_position.normalized_x, 0.42);
-        assert_eq!(loaded.settings.safe_position.normalized_y, 1.0);
+        assert_eq!(
+            loaded
+                .settings
+                .legacy_window_position
+                .as_ref()
+                .unwrap()
+                .normalized_x,
+            0.42
+        );
         assert_eq!(loaded.settings.scale, PetScale::Large);
         assert!(loaded.settings.sound_enabled);
         let serialized = serde_json::to_value(&loaded.settings).unwrap();
@@ -261,12 +319,11 @@ mod tests {
         .unwrap();
 
         let loaded = store.load_with_recovery().unwrap();
-        assert_eq!(loaded.recovery, SettingsRecovery::NormalizedInvalid);
+        assert_eq!(loaded.recovery, SettingsRecovery::MigratedLegacy);
         assert_eq!(loaded.settings.scale, PetScale::Medium);
         assert!(loaded.settings.sound_enabled);
-        assert_eq!(loaded.settings.safe_position.monitor_id, None);
-        assert_eq!(loaded.settings.safe_position.normalized_x, 1.0);
-        assert_eq!(loaded.settings.safe_position.normalized_y, 0.0);
+        assert_eq!(loaded.settings.home_anchor.monitor_id, None);
+        assert!(loaded.settings.legacy_window_position.is_some());
         assert_eq!(
             loaded.settings.speech_frequency,
             crate::model::SpeechFrequency::Default

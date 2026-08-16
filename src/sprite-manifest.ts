@@ -1,6 +1,8 @@
 import {
   PET_STATES,
   type AnimationSpec,
+  type InPlaceActionName,
+  type InPlaceActionSpec,
   type PetState,
   type SpriteManifest,
 } from "./pet-model";
@@ -21,13 +23,42 @@ export function parseSpriteManifest(payload: unknown, baseUrl: string): SpriteMa
   if (!isRecord(payload) || !isPositiveNumber(payload.frameWidth) || !isPositiveNumber(payload.frameHeight)) {
     return null;
   }
+  if (!hasOnlyKeys(payload, ["imageUrl", "frameWidth", "frameHeight", "presentation", "animations", "inPlaceActions"])) return null;
   if (typeof payload.imageUrl !== "string" || !isRecord(payload.animations)) return null;
 
   const animations = {} as Record<PetState, AnimationSpec>;
   for (const state of PET_STATES) {
-    const animation = parseAnimation(payload.animations[state], baseUrl);
+    const animation = parseAnimation(payload.animations[state], baseUrl, false);
     if (!animation) return null;
     animations[state] = animation;
+  }
+
+  const inPlaceActions: Partial<Record<InPlaceActionName, InPlaceActionSpec>> = {};
+  if (payload.inPlaceActions !== undefined) {
+    if (!isRecord(payload.inPlaceActions)) return null;
+    for (const [action, value] of Object.entries(payload.inPlaceActions)) {
+      if (!IN_PLACE_ACTIONS.includes(action as InPlaceActionName)) return null;
+      const animation = parseAnimation(value, baseUrl, true);
+      if (!animation || !isRecord(value)
+        || !hasOnlyKeys(value, [...ANIMATION_KEYS, "anchor", "anchorPoint", "playback", "interruption", "durationBounds"])
+        || value.anchor !== "bottomCenter"
+        || (value.frameWidth ?? payload.frameWidth) !== payload.frameWidth
+        || (value.frameHeight ?? payload.frameHeight) !== payload.frameHeight
+        || !isAnchorPoint(value.anchorPoint, value.frameWidth ?? payload.frameWidth, value.frameHeight ?? payload.frameHeight)
+        || !isDurationBounds(value.durationBounds)
+        || !isPlaybackContract(action as InPlaceActionName, value.playback, value.interruption, animation.loop)) return null;
+      const naturalDurationMs = animation.frames.length / animation.fps * 1_000;
+      if (value.playback === "oneShot"
+        && (naturalDurationMs < value.durationBounds.minMs || naturalDurationMs > value.durationBounds.maxMs)) return null;
+      inPlaceActions[action as InPlaceActionName] = {
+        ...animation,
+        anchor: "bottomCenter",
+        anchorPoint: value.anchorPoint,
+        playback: value.playback,
+        interruption: value.interruption as InPlaceActionSpec["interruption"],
+        durationBounds: value.durationBounds,
+      };
+    }
   }
 
   return {
@@ -35,11 +66,21 @@ export function parseSpriteManifest(payload: unknown, baseUrl: string): SpriteMa
     frameWidth: payload.frameWidth,
     frameHeight: payload.frameHeight,
     animations,
+    ...(Object.keys(inPlaceActions).length > 0 ? { inPlaceActions } : {}),
   };
 }
 
-function parseAnimation(payload: unknown, baseUrl: string): AnimationSpec | null {
+const IN_PLACE_ACTIONS: readonly InPlaceActionName[] = [
+  "blink", "breath", "earFlick", "tailFlick", "headTilt", "earsBack",
+  "relax", "held", "stretch", "sit", "shortSleep",
+];
+
+function parseAnimation(payload: unknown, baseUrl: string, action: boolean): AnimationSpec | null {
   if (!isRecord(payload) || !Array.isArray(payload.frames)) return null;
+  const allowedKeys = action
+    ? [...ANIMATION_KEYS, "anchor", "anchorPoint", "playback", "interruption", "durationBounds"]
+    : ANIMATION_KEYS;
+  if (!hasOnlyKeys(payload, allowedKeys)) return null;
   const frames = payload.frames.filter(
     (value): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0,
   );
@@ -63,6 +104,38 @@ function parseAnimation(payload: unknown, baseUrl: string): AnimationSpec | null
   };
 }
 
+const ANIMATION_KEYS = ["frames", "fps", "loop", "imageUrl", "columns", "frameWidth", "frameHeight"] as const;
+
+function isAnchorPoint(value: unknown, width: unknown, height: unknown): value is { x: number; y: number } {
+  return isRecord(value)
+    && hasOnlyKeys(value, ["x", "y"])
+    && isPositiveNumber(width)
+    && isPositiveNumber(height)
+    && value.x === width / 2
+    && value.y === height;
+}
+
+function isDurationBounds(value: unknown): value is { minMs: number; maxMs: number } {
+  return isRecord(value)
+    && hasOnlyKeys(value, ["minMs", "maxMs"])
+    && isPositiveInteger(value.minMs)
+    && isPositiveInteger(value.maxMs)
+    && value.minMs <= value.maxMs
+    && value.maxMs <= 60_000;
+}
+
+function isPlaybackContract(
+  action: InPlaceActionName,
+  playback: unknown,
+  interruption: unknown,
+  loop: boolean,
+): playback is "oneShot" | "held" {
+  if (action === "held") {
+    return playback === "held" && interruption === "pointerSessionEnd" && loop;
+  }
+  return playback === "oneShot" && interruption === "higherPriority" && !loop;
+}
+
 function resolveAssetUrl(value: string, baseUrl: string): string {
   if (value.startsWith("assets/")) {
     return new URL(`/${value}`, baseUrl).href;
@@ -80,4 +153,9 @@ function isPositiveNumber(value: unknown): value is number {
 
 function isPositiveInteger(value: unknown): value is number {
   return isPositiveNumber(value) && Number.isInteger(value);
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const allowed = new Set(keys);
+  return Object.keys(value).every((key) => allowed.has(key));
 }

@@ -4,7 +4,7 @@ import { SettingsController } from "./settings-controller";
 import { settingsPageView } from "./settings-page-model";
 
 describe("settingsPageView", () => {
-  it("unlocks the settings form from a complete Rust v3 snapshot with a saved vertical position", () => {
+  it("unlocks the settings form from a complete Rust v4 snapshot with a saved home anchor", () => {
     const snapshot = fixture.authoritativeSnapshots[0]?.snapshot;
     if (!snapshot) throw new Error("fixture missing");
     const controller = new SettingsController();
@@ -14,7 +14,7 @@ describe("settingsPageView", () => {
     expect(settingsPageView(controller.current(), controller.status())).toMatchObject({
       ready: true,
       patchPending: false,
-      settings: { safePosition: { normalizedY: 1 } },
+      settings: { homeAnchor: { normalizedAnchorY: 1, reference: "spriteBottomCenter" } },
     });
   });
 

@@ -10,7 +10,9 @@ describe("M3 authority boundary", () => {
       .join("\n");
     const runtime = readFileSync(new URL("./runtime.ts", import.meta.url), "utf8");
     expect(runtime).toContain("InputObservationSampler");
-    expect(runtime).toContain('safeListen<unknown>("pet://bubble-directive"');
+    expect(runtime).toContain('safeListen<RuntimeSnapshotV3>("runtime://snapshot-v3"');
+    expect(runtime).toContain('safeListen<unknown>("bubble://commit-v3"');
+    expect(runtime).not.toContain("pet://bubble-directive");
     expect(productionSource).not.toMatch(/Math\.random|setInterval/);
     expect(productionSource).not.toContain("轻点，我又不是刷新按钮。");
     expect(productionSource).not.toContain("你忙你的，我负责把空气坐热。");

@@ -2,6 +2,7 @@ import placeholderUrl from "./assets/yunwei-placeholder.svg";
 import { BubblePresenter } from "./bubble-presenter";
 import { InputObservationSampler, type RawInputFact, type RawPointerFact } from "./input-observation-sampler";
 import { InputObservationDispatchQueue } from "./input-observation-dispatch-queue";
+import type { InPlaceActionEffect } from "./in-place-action-player";
 import { buildLocalHitRegionFromRgba } from "./local-hit-region";
 import {
   PROTOCOL_VERSION,
@@ -10,10 +11,14 @@ import {
   type SpriteManifest,
 } from "./pet-model";
 import { SpriteRenderer } from "./sprite-renderer";
-import { PlanPlayer } from "./plan-player";
+import { PresentationPlayerV3 } from "./presentation-player-v3";
+import { PointerSessionController, type PointerSessionPoint } from "./pointer-session-controller";
+import { resolveRendererLayoutSize } from "./renderer-ready-size";
+import { startRendererConnection } from "./renderer-startup";
+import { parsePointerSessionEndedV3, type BubblePresentationAcceptedV3, type BubbleRendererReadyV3, type RuntimeSnapshotV3 } from "./runtime-protocol";
 import { fetchSpriteManifest } from "./sprite-manifest";
 import { settleWithin } from "./settle-within";
-import { acknowledgeRendererReady, currentWindowKind, getActiveBubbleDirective, getAuthoritativeRuntimeSnapshot, getPresentationBootstrap, isTauriRuntime, observeAnimation, observeBubble, observeInput, requiredListen, safeInvoke, safeListen } from "./tauri-bridge";
+import { acknowledgeBubbleRendererReady, acknowledgeRendererReady, closePointerSession, currentWindowKind, getPresentationBootstrap, isTauriRuntime, observeAnimation, observeInPlaceAction, observeInput, observePointerSession, openPointerSession, reportBubbleElapsed, reportBubblePrepared, reportBubblePresented, requiredListen, safeInvoke, safeListen } from "./tauri-bridge";
 
 const DEFAULT_MANIFEST: SpriteManifest = {
   imageUrl: placeholderUrl,
@@ -73,10 +78,14 @@ async function startPetWindow(app: HTMLElement): Promise<void> {
   // WebView asset request. A stalled manifest or image must never leave a
   // visible native window with an unpainted canvas.
   let renderer = new SpriteRenderer(canvas, DEFAULT_MANIFEST);
-  const planPlayer = new PlanPlayer();
+  const presentation = new PresentationPlayerV3((action) => {
+    const durationMs = renderer.inPlaceActionDuration(action);
+    return durationMs === null ? null : { durationMs };
+  });
+  let actionObservationSequence = 0;
   let renderedPlanPhase = "";
   let observedPlan: { id: number; phase: PresentationPhase } | null = null;
-  let nextHitRegionSampleAt = 0;
+  let lastHitRegionVisualKey = "";
   let hitRegionSequence = 0;
   let presentationSequence = 0;
   let animationHandle = 0;
@@ -86,63 +95,91 @@ async function startPetWindow(app: HTMLElement): Promise<void> {
   stage.hidden = false;
   const resize = (): void => {
     const bounds = stage.getBoundingClientRect();
-    renderer.resize(bounds.width, bounds.height);
+    const size = resolveRendererLayoutSize(bounds, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    renderer.resize(size.width, size.height);
+  };
+  const drawAndReport = (now: number): void => {
+    renderer.draw(now);
+    if (!visible) return;
+    const visualKey = renderer.visualFrameKey(now);
+    if (visualKey === lastHitRegionVisualKey) return;
+    lastHitRegionVisualKey = visualKey;
+    reportLocalHitRegion(canvas, ++hitRegionSequence);
   };
   resize();
-  const resizeObserver = new ResizeObserver(resize);
+  const resizeObserver = new ResizeObserver(() => {
+    resize();
+    drawAndReport(performance.now());
+  });
   resizeObserver.observe(stage);
-  renderer.draw(performance.now());
+  drawAndReport(performance.now());
 
-  const animate = (now: number): void => {
-    const sample = planPlayer.sample(Date.now());
-    if (sample && sample.phase !== renderedPlanPhase) {
-      if (observedPlan && (observedPlan.id !== sample.planId || observedPlan.phase !== sample.phase)) {
+  let animate!: FrameRequestCallback;
+  const requestFrame = (): void => {
+    if (!animationHandle) animationHandle = window.requestAnimationFrame(animate);
+  };
+  animate = (now: number): void => {
+    animationHandle = 0;
+    const sample = presentation.sample(now);
+    const motion = sample?.motion ?? null;
+    if (motion && motion.phase !== renderedPlanPhase) {
+      if (observedPlan && (observedPlan.id !== motion.planId || observedPlan.phase !== motion.phase)) {
         void observeAnimation({
           protocolVersion: PROTOCOL_VERSION, planId: observedPlan.id, phase: observedPlan.phase,
         });
       }
-      observedPlan = { id: sample.planId, phase: sample.phase };
-      renderedPlanPhase = sample.phase;
-      renderer.setState({ state: spriteStateForPhase(sample.phase), facing: sample.facing });
-      stage.setAttribute("aria-label", `云尾兽，正在${sample.phase}`);
+      observedPlan = { id: motion.planId, phase: motion.phase };
+      renderedPlanPhase = motion.phase;
+      renderer.setState({ state: spriteStateForPhase(motion.phase), facing: motion.facing });
+      stage.setAttribute("aria-label", `云尾兽，正在${motion.phase}`);
     }
+    applyInPlaceActionEffects(presentation.advance(now));
     // Draw offscreen as well: Rust may deliberately keep the native window
     // hidden until it receives the first-frame fact.
-    renderer.draw(now);
-    if (visible) {
-      if (now >= nextHitRegionSampleAt) {
-        nextHitRegionSampleAt = now + 250;
-        reportLocalHitRegion(canvas, ++hitRegionSequence);
+    drawAndReport(now);
+    if (visible && presentation.needsAnimation(now)) {
+      requestFrame();
+    }
+  };
+
+  const applyInPlaceActionEffects = (effects: readonly InPlaceActionEffect[]): void => {
+    for (const effect of effects) {
+      if (effect.kind === "start") {
+        renderer.startInPlaceAction(effect.directive.action, performance.now() - effect.elapsedMs);
+        requestFrame();
+      } else if (effect.kind === "clear") {
+        renderer.clearInPlaceAction();
+      } else {
+        void observeInPlaceAction({
+          protocolVersion: 3,
+          sequence: ++actionObservationSequence,
+          directiveId: effect.directiveId,
+          result: effect.result,
+        });
       }
     }
-    animationHandle = window.requestAnimationFrame(animate);
   };
-  animationHandle = window.requestAnimationFrame(animate);
+  requestFrame();
 
-  void hydrateSpriteRenderer(canvas, (next) => {
+  const spriteHydration = hydrateSpriteRenderer(canvas, (next) => {
     renderer = next;
     renderedPlanPhase = "";
+    lastHitRegionVisualKey = "";
+    drawAndReport(performance.now());
+    requestFrame();
   });
 
+  // Drag recognition belongs to PointerSessionController; the legacy sampler
+  // remains responsible only for click, hover and petting facts.
   const sampler = new InputObservationSampler();
   const inputQueue = new InputObservationDispatchQueue(observeInput);
-  let dragFrame = 0;
   let inputDeadlineTimer = 0;
-
-  const flushDragMove = (): void => {
-    dragFrame = 0;
-    dispatchObservations(sampler.flushDragMove());
-  };
 
   const dispatchObservations = (observations: readonly import("./pet-model").InputObservation[]): void => {
     for (const observation of observations) {
-      if (observation.kind === "dragStarted") {
-        document.body.classList.add("is-dragging");
-      } else if (observation.kind === "dragEnded") {
-        document.body.classList.remove("is-dragging");
-        if (dragFrame) window.cancelAnimationFrame(dragFrame);
-        dragFrame = 0;
-      }
       void inputQueue.report(observation);
     }
   };
@@ -173,21 +210,55 @@ async function startPetWindow(app: HTMLElement): Promise<void> {
     buttons: event.buttons,
   });
 
+  const pointerSessionPoint = (event: PointerEvent): PointerSessionPoint => ({
+    pointerId: event.pointerId,
+    xLogical: event.clientX,
+    yLogical: event.clientY,
+    occurredAtMs: performance.now(),
+  });
+
+  const pointerSessions = new PointerSessionController({
+    open: openPointerSession,
+    observe: observePointerSession,
+    close: closePointerSession,
+  }, {
+    click: (_down, up) => {
+      observeFact({
+        kind: "resolvedClick", occurredAtMs: up.occurredAtMs, pointerId: up.pointerId,
+        xLogical: up.xLogical, yLogical: up.yLogical,
+      });
+    },
+    dragStarted: () => document.body.classList.add("is-dragging"),
+    ended: (pointerId) => {
+      document.body.classList.remove("is-dragging");
+      if (stage.hasPointerCapture(pointerId)) stage.releasePointerCapture(pointerId);
+    },
+  });
+
   stage.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
+    if (pointerSessions.isActive()) return;
     stage.setPointerCapture(event.pointerId);
-    observeFact(pointerFact("pointerDown", event));
+    void pointerSessions.pointerDown(pointerSessionPoint(event));
   });
   stage.addEventListener("pointermove", (event) => {
-    observeFact(pointerFact("pointerMove", event));
-    if (!dragFrame) dragFrame = window.requestAnimationFrame(flushDragMove);
+    pointerSessions.pointerMove(pointerSessionPoint(event));
+    if (!pointerSessions.isActive()) {
+      observeFact(pointerFact("pointerMove", event));
+    }
   });
   stage.addEventListener("pointerup", (event) => {
-    observeFact(pointerFact("pointerUp", event));
+    pointerSessions.pointerUp(pointerSessionPoint(event));
+    document.body.classList.remove("is-dragging");
     if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
   });
-  stage.addEventListener("pointercancel", (event) => observeFact(pointerFact("pointerCancel", event)));
-  stage.addEventListener("lostpointercapture", (event) => observeFact(pointerFact("pointerCancel", event)));
+  stage.addEventListener("pointercancel", (event) => {
+    pointerSessions.pointerCancel(pointerSessionPoint(event));
+    document.body.classList.remove("is-dragging");
+  });
+  stage.addEventListener("lostpointercapture", (event) => {
+    pointerSessions.lostPointerCapture(event.pointerId);
+  });
   stage.addEventListener("pointerleave", (event) => observeFact(pointerFact("pointerLeave", event)));
   stage.addEventListener("contextmenu", (event) => {
     event.preventDefault();
@@ -204,12 +275,19 @@ async function startPetWindow(app: HTMLElement): Promise<void> {
   });
 
   const acceptSnapshot = (payload: unknown, source: string): void => {
-    if (!planPlayer.acceptRuntimeSnapshot(payload)) {
+    const accepted = presentation.acceptSnapshot(payload, performance.now());
+    if (!accepted) {
       console.warn(`[yunwei] 忽略非法或过期的${source}运行时快照。`);
       return;
     }
-    visible = planPlayer.isVisible();
+    const visibilityChanged = visible !== accepted.visible;
+    visible = accepted.visible;
+    applyInPlaceActionEffects(accepted.actionEffects);
     stage.hidden = !visible;
+    if (!visible) lastHitRegionVisualKey = "";
+    if (visibilityChanged || presentation.needsAnimation(performance.now()) || accepted.actionEffects.length > 0) {
+      requestFrame();
+    }
     observeFact({ kind: "visibilityChanged", occurredAtMs: performance.now(), visible });
   };
   let disposed = false;
@@ -232,10 +310,15 @@ async function startPetWindow(app: HTMLElement): Promise<void> {
   const wait = (delayMs: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, delayMs));
   const connectPresentation = async (): Promise<void> => {
     const listeners = [
-      await requiredListen<unknown>("pet://motion-plan", (payload) => {
-        if (!planPlayer.acceptMotionPlan(payload)) console.warn("[yunwei] 忽略非法或过期的运动计划。");
+      await requiredListen<unknown>("runtime://snapshot-v3", (payload) => acceptSnapshot(payload, "推送的")),
+      await requiredListen<unknown>("runtime://pointer-session-ended", (payload) => {
+        const ended = parsePointerSessionEndedV3(payload);
+        if (!ended) {
+          console.warn("[yunwei] 忽略非法的指针会话结束通知。");
+          return;
+        }
+        pointerSessions.authoritativeEnd(ended.sessionId, ended.pointerId, ended.sessionEpoch);
       }),
-      await requiredListen<unknown>("pet://runtime-snapshot", (payload) => acceptSnapshot(payload, "推送的")),
     ];
     if (disposed) {
       for (const unlisten of listeners) unlisten();
@@ -245,7 +328,7 @@ async function startPetWindow(app: HTMLElement): Promise<void> {
     const bootstrap = await getPresentationBootstrap();
     acceptSnapshot(bootstrap.snapshot, "启动");
     resize();
-    renderer.draw(performance.now());
+    drawAndReport(performance.now());
     const opaquePixelCount = opaqueSampleCount();
     const acknowledgement = await acknowledgeRendererReady({
       protocolVersion: PROTOCOL_VERSION,
@@ -262,7 +345,7 @@ async function startPetWindow(app: HTMLElement): Promise<void> {
   if (!isTauriRuntime()) {
     visible = true;
   } else {
-    void (async () => {
+    void startRendererConnection(spriteHydration, async () => {
       const delays = [100, 300, 1_000, 2_000, 5_000, 10_000];
       for (let attempt = 0; !disposed; attempt += 1) {
         try {
@@ -274,13 +357,12 @@ async function startPetWindow(app: HTMLElement): Promise<void> {
           await wait(delays[Math.min(attempt, delays.length - 1)] ?? 10_000);
         }
       }
-    })();
+    });
   }
 
   window.addEventListener("beforeunload", () => {
     disposed = true;
     window.cancelAnimationFrame(animationHandle);
-    if (dragFrame) window.cancelAnimationFrame(dragFrame);
     if (inputDeadlineTimer) window.clearTimeout(inputDeadlineTimer);
     resizeObserver.disconnect();
     for (const unlisten of unlisteners) unlisten();
@@ -344,6 +426,8 @@ async function startBubbleWindow(app: HTMLElement): Promise<void> {
   const bubble = app.querySelector<HTMLElement>(".bubble");
   if (!bubble) return;
 
+  let sequence = 1;
+  const rendererEpoch = Math.max(1, Math.floor(performance.timeOrigin));
   let presenter!: BubblePresenter;
   const render = (): void => {
     const view = presenter.current();
@@ -351,8 +435,13 @@ async function startBubbleWindow(app: HTMLElement): Promise<void> {
     bubble.textContent = view.text;
     bubble.dataset.directiveId = view.id === null ? "" : String(view.id);
     bubble.dataset.kind = view.source ?? "";
+    if (view.visible) requestAnimationFrame(() => {
+      const presented = presenter.visibleFramePresented();
+      if (presented) void reportBubblePresented(presented);
+    });
   };
   presenter = new BubblePresenter(
+    rendererEpoch,
     {
       schedule: (delayMs, callback) => {
         const handle = window.setTimeout(callback, delayMs);
@@ -360,29 +449,28 @@ async function startBubbleWindow(app: HTMLElement): Promise<void> {
       },
     },
     (observation) => {
-      render();
-      void observeBubble(observation);
+      void reportBubbleElapsed(observation);
     },
+    () => sequence++,
   );
 
   const unlisteners = await Promise.all([
-    safeListen<unknown>("pet://bubble-directive", (payload) => {
-      if (presenter.acceptRegularDirective(payload)) render();
+    safeListen<RuntimeSnapshotV3>("runtime://snapshot-v3", (payload) => {
+      const prepared = presenter.acceptRuntimeSnapshot(payload);
+      render();
+      if (prepared) void reportBubblePrepared(prepared);
     }),
-    safeListen<unknown>("pet://tutorial-bubble-directive", (payload) => {
-      if (presenter.acceptTutorialDirective(payload)) render();
+    safeListen<unknown>("bubble://commit-v3", (payload) => {
+      if (presenter.acceptCommit(payload)) render();
     }),
-    safeListen<unknown>("pet://runtime-snapshot", (payload) => {
-      if (presenter.acceptRuntimeSnapshot(payload)) render();
+    safeListen<BubblePresentationAcceptedV3>("bubble://accepted-v3", (payload) => {
+      presenter.acceptPresentationAccepted(payload);
     }),
   ]);
-
-  const directive = await safeInvoke<unknown>("get_tutorial_bubble_directive");
-  if (presenter.acceptTutorialDirective(directive)) render();
-  const snapshot = await getAuthoritativeRuntimeSnapshot();
-  if (snapshot && presenter.acceptRuntimeSnapshot(snapshot)) render();
-  const regularDirective = await getActiveBubbleDirective();
-  if (regularDirective && presenter.acceptRegularDirective(regularDirective)) render();
+  const ready: BubbleRendererReadyV3 = {
+    protocolVersion: 3, sequence: sequence++, rendererEpoch, windowKind: "bubble",
+  };
+  await acknowledgeBubbleRendererReady(ready);
 
   window.addEventListener("beforeunload", () => {
     for (const unlisten of unlisteners) unlisten();

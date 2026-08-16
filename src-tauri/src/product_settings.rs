@@ -37,7 +37,7 @@ fn patch_is_empty(patch: &SettingsPatch) -> bool {
         && patch.display_mode.is_none()
         && patch.hide_rules.is_none()
         && patch.monitor_id.is_none()
-        && patch.normalized_x.is_none()
+        && patch.normalized_anchor_x.is_none()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,10 +48,17 @@ pub enum SettingsFailure {
     WindowPolicyFailed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SettingsTransactionError {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsTransactionError<R> {
     pub failure: SettingsFailure,
     pub fallback_applied: bool,
+    pub rollback_receipt: Option<R>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsCommit<R> {
+    pub settings: PetSettings,
+    pub window_receipt: R,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,58 +129,62 @@ pub struct SettingsSnapshot {
 }
 
 pub trait SettingsTransactionPort {
+    type WindowReceipt;
+
     fn set_autostart(&mut self, enabled: bool) -> Result<(), ()>;
     fn save(&mut self, settings: &PetSettings) -> Result<(), ()>;
-    fn apply_window_policy(&mut self, settings: &PetSettings) -> Result<(), ()>;
+    /// Returns the complete settings actually applied by the native adapter.
+    /// The adapter may resolve a requested monitor to a currently available
+    /// one; persistence and memory must commit this returned value.
+    fn apply_window_policy(
+        &mut self,
+        settings: &PetSettings,
+    ) -> Result<(PetSettings, Self::WindowReceipt), ()>;
 }
 
-pub fn transact_settings(
-    port: &mut impl SettingsTransactionPort,
+pub fn transact_settings<P: SettingsTransactionPort>(
+    port: &mut P,
     current: &PetSettings,
     patch: SettingsPatch,
-) -> Result<PetSettings, SettingsTransactionError> {
+) -> Result<SettingsCommit<P::WindowReceipt>, SettingsTransactionError<P::WindowReceipt>> {
     let autostart_changed = patch
         .autostart_enabled
         .is_some_and(|enabled| enabled != current.autostart_enabled);
     let mut staged = current.clone();
     patch.apply(&mut staged);
 
+    let (staged, window_receipt) = match port.apply_window_policy(&staged) {
+        Ok(applied) => applied,
+        Err(()) => {
+            let rollback = port.apply_window_policy(current).ok();
+            return Err(SettingsTransactionError {
+                failure: SettingsFailure::WindowPolicyFailed,
+                fallback_applied: rollback.is_some(),
+                rollback_receipt: rollback.map(|(_, receipt)| receipt),
+            });
+        }
+    };
     if autostart_changed && port.set_autostart(staged.autostart_enabled).is_err() {
+        let rollback = port.apply_window_policy(current).ok();
         return Err(SettingsTransactionError {
             failure: SettingsFailure::AutostartFailed,
-            fallback_applied: true,
+            fallback_applied: rollback.is_some(),
+            rollback_receipt: rollback.map(|(_, receipt)| receipt),
         });
     }
     if port.save(&staged).is_err() {
-        let fallback_applied =
-            !autostart_changed || port.set_autostart(current.autostart_enabled).is_ok();
+        let autostart = !autostart_changed || port.set_autostart(current.autostart_enabled).is_ok();
+        let rollback = port.apply_window_policy(current).ok();
         return Err(SettingsTransactionError {
             failure: SettingsFailure::WriteFailed,
-            fallback_applied,
+            fallback_applied: autostart && rollback.is_some(),
+            rollback_receipt: rollback.map(|(_, receipt)| receipt),
         });
     }
-    if port.apply_window_policy(&staged).is_err() {
-        let saved = port.save(current).is_ok();
-        let autostart = !autostart_changed || port.set_autostart(current.autostart_enabled).is_ok();
-        let window = port.apply_window_policy(current).is_ok();
-        return Err(SettingsTransactionError {
-            failure: SettingsFailure::WindowPolicyFailed,
-            fallback_applied: saved && autostart && window,
-        });
-    }
-    Ok(staged)
-}
-
-pub fn rollback_settings(
-    port: &mut impl SettingsTransactionPort,
-    staged: &PetSettings,
-    current: &PetSettings,
-) -> bool {
-    let autostart = staged.autostart_enabled == current.autostart_enabled
-        || port.set_autostart(current.autostart_enabled).is_ok();
-    let saved = port.save(current).is_ok();
-    let window = port.apply_window_policy(current).is_ok();
-    autostart && saved && window
+    Ok(SettingsCommit {
+        settings: staged,
+        window_receipt,
+    })
 }
 
 #[cfg(test)]
@@ -189,14 +200,19 @@ mod tests {
         saved: Vec<PetSettings>,
         autostart: Vec<bool>,
         windows: Vec<PetScale>,
+        calls: Vec<&'static str>,
     }
 
     impl SettingsTransactionPort for FakePort {
+        type WindowReceipt = PetScale;
+
         fn set_autostart(&mut self, enabled: bool) -> Result<(), ()> {
+            self.calls.push("autostart");
             self.autostart.push(enabled);
             (!self.fail_autostart).then_some(()).ok_or(())
         }
         fn save(&mut self, settings: &PetSettings) -> Result<(), ()> {
+            self.calls.push("save");
             if self.fail_save {
                 Err(())
             } else {
@@ -204,9 +220,15 @@ mod tests {
                 Ok(())
             }
         }
-        fn apply_window_policy(&mut self, settings: &PetSettings) -> Result<(), ()> {
+        fn apply_window_policy(
+            &mut self,
+            settings: &PetSettings,
+        ) -> Result<(PetSettings, Self::WindowReceipt), ()> {
+            self.calls.push("window");
             self.windows.push(settings.scale);
-            (!self.fail_window).then_some(()).ok_or(())
+            (!self.fail_window)
+                .then_some((settings.clone(), settings.scale))
+                .ok_or(())
         }
     }
 
@@ -251,14 +273,19 @@ mod tests {
             Err(SettingsTransactionError {
                 failure: SettingsFailure::WriteFailed,
                 fallback_applied: true,
+                rollback_receipt: Some(PetScale::Medium),
             })
         );
         assert_eq!(port.autostart, vec![true, false]);
-        assert!(port.windows.is_empty());
+        assert_eq!(port.windows, vec![PetScale::Large, PetScale::Medium]);
+        assert_eq!(
+            port.calls,
+            ["window", "autostart", "save", "autostart", "window"]
+        );
     }
 
     #[test]
-    fn window_failure_restores_last_valid_file_and_native_policy() {
+    fn window_failure_never_changes_the_last_valid_file() {
         let current = PetSettings::default();
         let mut port = FakePort {
             fail_window: true,
@@ -277,19 +304,12 @@ mod tests {
             Err(SettingsTransactionError {
                 failure: SettingsFailure::WindowPolicyFailed,
                 fallback_applied: false,
+                rollback_receipt: None,
             })
         );
-        assert_eq!(
-            port.saved,
-            vec![
-                PetSettings {
-                    scale: PetScale::Large,
-                    ..current.clone()
-                },
-                current.clone(),
-            ]
-        );
+        assert!(port.saved.is_empty());
         assert_eq!(port.windows, vec![PetScale::Large, PetScale::Medium]);
+        assert_eq!(port.calls, ["window", "window"]);
     }
 
     #[test]
@@ -305,9 +325,110 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(next.scale, PetScale::Small);
-        assert_eq!(port.saved, vec![next.clone()]);
+        assert_eq!(next.settings.scale, PetScale::Small);
+        assert_eq!(next.window_receipt, PetScale::Small);
+        assert_eq!(port.saved, vec![next.settings.clone()]);
         assert_eq!(port.windows, vec![PetScale::Small]);
+        assert_eq!(port.calls, ["window", "save"]);
+    }
+
+    #[test]
+    fn native_monitor_resolution_is_the_value_committed_to_file_and_memory() {
+        struct ResolvingPort {
+            saved: Vec<PetSettings>,
+        }
+        impl SettingsTransactionPort for ResolvingPort {
+            type WindowReceipt = String;
+
+            fn set_autostart(&mut self, _enabled: bool) -> Result<(), ()> {
+                Ok(())
+            }
+            fn save(&mut self, settings: &PetSettings) -> Result<(), ()> {
+                self.saved.push(settings.clone());
+                Ok(())
+            }
+            fn apply_window_policy(
+                &mut self,
+                settings: &PetSettings,
+            ) -> Result<(PetSettings, Self::WindowReceipt), ()> {
+                let mut applied = settings.clone();
+                applied.home_anchor.monitor_id = Some("actual-monitor".into());
+                Ok((applied, "actual-placement".into()))
+            }
+        }
+        let mut port = ResolvingPort { saved: Vec::new() };
+        let next = transact_settings(
+            &mut port,
+            &PetSettings::default(),
+            SettingsPatch {
+                monitor_id: Some(Some("disconnected-monitor".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            next.settings.home_anchor.monitor_id.as_deref(),
+            Some("actual-monitor")
+        );
+        assert_eq!(next.window_receipt, "actual-placement");
+        assert_eq!(port.saved, vec![next.settings.clone()]);
+    }
+
+    #[test]
+    fn failed_commit_returns_the_actual_rollback_receipt_without_rewriting_the_file() {
+        struct MonitorFallbackPort {
+            calls: usize,
+            saved: Vec<PetSettings>,
+        }
+        impl SettingsTransactionPort for MonitorFallbackPort {
+            type WindowReceipt = String;
+
+            fn set_autostart(&mut self, _enabled: bool) -> Result<(), ()> {
+                Ok(())
+            }
+
+            fn save(&mut self, _settings: &PetSettings) -> Result<(), ()> {
+                Err(())
+            }
+
+            fn apply_window_policy(
+                &mut self,
+                settings: &PetSettings,
+            ) -> Result<(PetSettings, Self::WindowReceipt), ()> {
+                self.calls += 1;
+                let mut applied = settings.clone();
+                let monitor = if self.calls == 1 {
+                    "requested-monitor"
+                } else {
+                    "fallback-monitor"
+                };
+                applied.home_anchor.monitor_id = Some(monitor.into());
+                Ok((applied, format!("placement:{monitor}")))
+            }
+        }
+
+        let current = PetSettings::default();
+        let mut port = MonitorFallbackPort {
+            calls: 0,
+            saved: Vec::new(),
+        };
+        let error = transact_settings(
+            &mut port,
+            &current,
+            SettingsPatch {
+                scale: Some(PetScale::Large),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.failure, SettingsFailure::WriteFailed);
+        assert!(error.fallback_applied);
+        assert_eq!(
+            error.rollback_receipt.as_deref(),
+            Some("placement:fallback-monitor")
+        );
+        assert!(port.saved.is_empty());
     }
 
     #[test]
@@ -350,16 +471,87 @@ mod tests {
         let persistence = fixture["persistenceCases"]
             .as_array()
             .expect("persistence fixtures");
-        let (_, _, migrated) = PetSettings::from_persisted_value(persistence[0]["stored"].clone());
+        let find_case = |name: &str| {
+            persistence
+                .iter()
+                .find(|case| case["name"] == name)
+                .unwrap_or_else(|| panic!("missing fixture {name}"))
+        };
+        let (_, _, migrated) =
+            PetSettings::from_persisted_value(find_case("old-v1-settings")["stored"].clone());
         assert!(migrated);
-        let (missing_fields, _, migrated) =
-            PetSettings::from_persisted_value(persistence[1]["stored"].clone());
+        let (missing_fields, _, migrated) = PetSettings::from_persisted_value(
+            find_case("missing-and-unknown-fields")["stored"].clone(),
+        );
         assert!(!migrated);
         assert!(missing_fields.sound_enabled);
         assert_eq!(missing_fields.scale, PetSettings::default().scale);
         assert!(serde_json::from_str::<serde_json::Value>(
-            persistence[2]["raw"].as_str().expect("corrupt raw JSON")
+            find_case("corrupt-json")["raw"]
+                .as_str()
+                .expect("corrupt raw JSON")
         )
         .is_err());
+        let (v3, _, migrated) =
+            PetSettings::from_persisted_value(find_case("old-v3-safe-position")["stored"].clone());
+        assert!(migrated);
+        let v3_case = find_case("old-v3-safe-position");
+        let geometry = &v3_case["migrationGeometry"];
+        let migrated_anchor = crate::home_anchor::migrate_legacy_window_position(
+            v3.legacy_window_position.as_ref().expect("legacy input"),
+            crate::home_anchor::HomeGeometry {
+                work_width_physical: geometry["workWidthPhysical"].as_u64().unwrap() as u32,
+                work_height_physical: geometry["workHeightPhysical"].as_u64().unwrap() as u32,
+                pet_size_physical: geometry["petSizePhysical"].as_u64().unwrap() as u32,
+                scale_factor: geometry["scaleFactor"].as_f64().unwrap(),
+            },
+            1,
+        )
+        .expect("monitor-aware migration");
+        assert_eq!(
+            migrated_anchor.monitor_id.as_deref(),
+            v3_case["expectedHomeAnchor"]["monitorId"].as_str()
+        );
+        assert!(
+            (migrated_anchor.normalized_anchor_x
+                - v3_case["expectedHomeAnchor"]["normalizedAnchorX"]
+                    .as_f64()
+                    .unwrap())
+            .abs()
+                < 0.000_001
+        );
+        assert!(
+            (migrated_anchor.normalized_anchor_y
+                - v3_case["expectedHomeAnchor"]["normalizedAnchorY"]
+                    .as_f64()
+                    .unwrap())
+            .abs()
+                < 0.000_001
+        );
+        let (future, _, migrated) =
+            PetSettings::from_persisted_value(find_case("future-v5-read-only")["stored"].clone());
+        assert!(!migrated);
+        assert_eq!(future.future_schema_version, Some(5));
+
+        let monitor_loss = fixture["positionSemanticsCases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == "monitor-loss-keeps-committed-home")
+            .unwrap();
+        let mut committed = PetSettings::default();
+        committed.home_anchor.monitor_id = monitor_loss["committedHomeMonitorId"]
+            .as_str()
+            .map(str::to_owned);
+        let recovery_monitor = monitor_loss["recoveryMonitorId"].as_str().unwrap();
+        assert_ne!(
+            committed.home_anchor.monitor_id.as_deref(),
+            Some(recovery_monitor)
+        );
+        assert_eq!(
+            committed.home_anchor.monitor_id.as_deref(),
+            monitor_loss["expectedCommittedHomeMonitorId"].as_str()
+        );
+        assert!(!monitor_loss["persist"].as_bool().unwrap());
     }
 }
