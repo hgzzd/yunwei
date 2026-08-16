@@ -6,15 +6,16 @@
 - [x] 更新 `README.md`，准确说明当前 Rust/TypeScript 权威边界、开发验证方式、已完成能力和已知问题。
 - [x] 复核变更范围并排除本机 `target/` 验收产物。
 - [x] 运行 Windows `npm run check`、Rust 全量测试、格式与 diff 检查。
-- [ ] 提交并推送 `agent/runtime-snapshot`，记录 commit 与远端分支。
+- [x] 提交并推送 `agent/runtime-snapshot`，记录 commit 与远端分支。
 
-### Review（推送前）
+### Review（留存结果）
 
 - 原生 Windows 已由用户确认拖动与设置切换正常；“宠物偶尔消失”和“点击互动偏少”保留为后续独立诊断/优化事项。
 - README 已同步当前 Rust 权威 v3 运行时、Pointer Session、独立 bubble、验证命令和非正式发布边界。
 - 已通过原生 Windows `npm run check`：24 个 Vitest 文件、117 个用例及生产构建通过。
 - 已通过 `cargo test --manifest-path src-tauri/Cargo.toml`：190 个 Rust 测试通过；`cargo fmt --check` 与 `git diff --check` 通过。
 - 根目录 `target/` 仅包含本机 smoke evidence，已加入忽略规则且不进入代码快照。
+- 代码快照提交为 `8c353ab`，已推送到远端分支 `origin/agent/runtime-snapshot`；未创建 PR，等待下一轮优化决策。
 
 ## 拖拽、活动与说话运行时重构（实施中，2026-08-12）
 
